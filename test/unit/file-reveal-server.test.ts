@@ -68,6 +68,18 @@ describe("file.reveal on macOS", () => {
     expect(spawn).toHaveBeenCalledTimes(3);
   }, 30_000);
 
+  it("resolves a home-relative path against the home directory, not the cwd", async () => {
+    const previousHome = process.env.HOME;
+    process.env.HOME = root;
+    try {
+      const reveal = await revealHandler();
+      await expect(reveal({ cwd: "/somewhere/else", path: "~/notes.md" })).resolves.toEqual({ revealed: join(root, "notes.md"), error: null });
+      expect(spawn).toHaveBeenLastCalledWith("open", [join(root, "notes.md")], expect.anything());
+    } finally {
+      process.env.HOME = previousHome;
+    }
+  });
+
   it("opens in the selected editor and reports an unavailable editor", async () => {
     spawn.mockClear();
     settings.app = "zed";

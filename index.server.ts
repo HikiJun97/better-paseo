@@ -1,5 +1,6 @@
 import { open, stat, type FileHandle } from "node:fs/promises";
 import type { Stats } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { updateCheckRpc } from "./shared/update-check";
@@ -114,6 +115,12 @@ function stripSelector(path: string): string {
   return cut === -1 ? trimmed : head + tail.slice(0, cut);
 }
 
+/** An absolute path for `path`: `~` and `~/…` are the home directory, other relative input is against `cwd`. */
+function absolutePath(cwd: string, path: string): string {
+  if (path === "~" || path.startsWith("~/")) return join(homedir(), path.slice(1));
+  return isAbsolute(path) ? path : resolve(cwd, path);
+}
+
 type ResolvedSelector = { path: string } | { error: "No path" | "Not a local path" };
 
 /**
@@ -128,7 +135,7 @@ async function resolveSelector(path: string, cwd: string): Promise<ResolvedSelec
   if (!whole) return { error: "No path" };
   if (isNetworkOrDevicePath(whole)) return { error: "Not a local path" };
   try {
-    await stat(isAbsolute(whole) ? whole : resolve(cwd, whole));
+    await stat(absolutePath(cwd, whole));
     return { path: whole };
   } catch {
     // Not a file as written; fall back to cutting the selector.
@@ -492,7 +499,7 @@ export default function contribute(server: PluginServerContext) {
     if ("error" in resolved) return { revealed: null, error: resolved.error };
     const requested = resolved.path;
 
-    const target = isAbsolute(requested) ? requested : resolve(input.cwd, requested);
+    const target = absolutePath(input.cwd, requested);
     let entry: Stats;
     try {
       entry = await stat(target);
@@ -532,7 +539,7 @@ export default function contribute(server: PluginServerContext) {
     const mime = IMAGE_MIMES[kind];
     if (!mime) return { ...empty, error: `Not an image: .${kind}` };
 
-    const target = isAbsolute(requested) ? requested : resolve(input.cwd, requested);
+    const target = absolutePath(input.cwd, requested);
     let handle: FileHandle | null = null;
     try {
       const entry = await stat(target);
