@@ -190,7 +190,7 @@ export function UserMessage({
           onToggle={toggleExpanded}
         >
           {/* Drawn as Markdown, as the composer writes it; Copy keeps the raw text. */}
-          <MarkdownView text={text} tokens={tokens} variant="document" compact={compact} />
+          <MarkdownView text={text} tokens={tokens} variant="document" compact={compact} wrapAnywhere />
         </FoldedText>
         {images?.length ? (
           <View style={styles.imageRow}>

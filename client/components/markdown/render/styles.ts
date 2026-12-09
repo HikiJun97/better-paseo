@@ -284,13 +284,14 @@ export function buildStyles(
   metrics: VariantMetrics,
   quiet = false,
   tone: MarkdownTextTone = "default",
+  wrapAnywhere = false,
 ): MarkdownStyles {
   const rule = hairline(tokens.platform);
   const key = JSON.stringify([
     tokens.platform, tokens.fontUi, tokens.fontMono, tokens.foreground, tokens.foregroundMuted,
     tokens.warning, tokens.warningBg, tokens.accent, tokens.accentBg, tokens.link, tokens.codeInline, tokens.isDark,
     tokens.v2.surface1, tokens.v2.surface2, tokens.v2.surfaceCode, tokens.v2.border, tokens.v2.borderSubtle,
-    variant, metrics, quiet, tone, rule,
+    variant, metrics, quiet, tone, rule, wrapAnywhere,
   ]);
   const cached = stylesCache.get(key);
   if (cached) {
@@ -360,7 +361,7 @@ export function buildStyles(
   const mention: TextStyle = { ...mentionBase, fontWeight: "500" };
   const mentionBold: TextStyle = mentionBase;
 
-  const styles = StyleSheet.create({
+  const styles = StyleSheet.create(withWrapAnywhere(wrapAnywhere && tokens.platform === "web", {
     root: {
       ...selectableSurface,
       width: "100%",
@@ -629,8 +630,23 @@ export function buildStyles(
       color: tokens.foregroundMuted,
       ...unselectable,
     },
-  });
+  }));
   stylesCache.set(key, styles);
   if (stylesCache.size > STYLES_CACHE_LIMIT) stylesCache.delete(stylesCache.keys().next().value!);
   return styles;
+}
+
+/**
+ * On web, lets every text style break inside a word longer than its line.
+ * React Native Web's `break-word` default still counts the longest word as the
+ * text's minimum width, so a shrink-to-fit box (the prompt bubble) grows to
+ * that word and pushes past its pane; `anywhere` drops it from that minimum.
+ */
+function withWrapAnywhere<T extends Record<string, object>>(on: boolean, styles: T): T {
+  if (!on) return styles;
+  const wrapped: Record<string, object> = {};
+  for (const [name, style] of Object.entries(styles)) {
+    wrapped[name] = "fontSize" in style ? { ...style, overflowWrap: "anywhere" } : style;
+  }
+  return wrapped as T;
 }

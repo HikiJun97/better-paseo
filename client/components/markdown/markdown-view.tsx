@@ -54,6 +54,8 @@ export interface MarkdownViewProps {
   quiet?: boolean;
   /** Warning displays system/API error replies in a tinted card. */
   tone?: MarkdownTextTone;
+  /** Web: text breaks inside a word longer than its line, for shrink-to-fit boxes such as the prompt bubble. */
+  wrapAnywhere?: boolean;
   /** Whether native double-tap block selection is enabled. */
   blockSelection?: boolean;
   replyGutter?: number;
@@ -110,6 +112,7 @@ export function MarkdownView({
   compact = false,
   quiet = false,
   tone = "default",
+  wrapAnywhere = false,
   blockSelection = true,
   replyGutter,
   replyProseAction,
@@ -164,7 +167,7 @@ export function MarkdownView({
   const metrics = timelineProse
     ? variantMetrics(variant, tokens.typography.content.size, compact)
     : variantMetrics(variant, scaledSize ?? tokens.typography.content.size, compact, quiet);
-  const styles = useMemo(() => buildStyles(tokens, variant, metrics, quiet, tone), [tokens, variant, metrics, quiet, tone]);
+  const styles = useMemo(() => buildStyles(tokens, variant, metrics, quiet, tone, wrapAnywhere), [tokens, variant, metrics, quiet, tone, wrapAnywhere]);
   // iOS only: elsewhere prose is the same `Text` either way, and the context
   // must stay put when the reply settles so finished blocks are not redrawn.
   const plainProse = Platform.OS === "ios" && (streaming || renderText !== undefined);

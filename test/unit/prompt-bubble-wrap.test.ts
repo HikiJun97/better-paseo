@@ -77,10 +77,17 @@ it("lets the prompt text wrap inside a long unbroken word on web", async () => {
       React.createElement(UserMessage, { text: "x".repeat(300), timestamp: new Date(), tokens }),
     );
   });
-  const text = renderer!.root.find(
-    (node) => typeof node.type === "string" && node.props.children === "x".repeat(300),
-  );
-  const style = StyleSheet.flatten(text.props.style) as { overflowWrap?: string };
+  // The fork draws the prompt as Markdown, so the word sits in the paragraph's
+  // text (the outermost host text node that holds it), not in one plain Text.
+  type Node = (typeof renderer & {})["root"];
+  const textOf = (node: Node | string): string =>
+    typeof node === "string" ? node : node.children.map(textOf).join("");
+  const text = renderer!.root.findAll(
+    (node) => typeof node.type === "string" && "fontSize" in (StyleSheet.flatten(node.props.style) ?? {})
+      && textOf(node) === "x".repeat(300),
+  )[0];
+  expect(text).toBeDefined();
+  const style = StyleSheet.flatten(text!.props.style) as { overflowWrap?: string };
   expect(style.overflowWrap).toBe("anywhere");
   act(() => renderer!.unmount());
 });
