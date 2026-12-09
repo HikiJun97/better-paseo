@@ -7,6 +7,7 @@
  * - `ask`        request a tool permission and wait for the answer
  * - `wait`       stay running until stopped
  * - `fail`       end the turn failed
+ * - `translation-test-echo`  echo the test prompt in the reply
  *
  * Anything else (or nothing) ends the turn at once. Only type imports, so the
  * plugin installs from its directory with no build.
@@ -67,7 +68,8 @@ async function prompt(input: Extract<ProviderInput, { type: "session.prompt" }>,
       emit({ type: "session.permission_resolved", sessionId, permissionId: id });
     }
   }
-  if (!abort.signal.aborted) emit({ type: "timeline.item", sessionId, item: { type: "assistant_message", id: `${turnId}-reply`, text: failed ? "failing" : "done" } });
+  const reply = text.includes("translation-test-echo") ? text : "done";
+  if (!abort.signal.aborted) emit({ type: "timeline.item", sessionId, item: { type: "assistant_message", id: `${turnId}-reply`, text: failed ? "failing" : reply } });
   const state = abort.signal.aborted ? "canceled" : failed ? "failed" : "completed";
   emit({ type: "session.turn", sessionId, turnId, state, ...(failed ? { error: { message: failed } } : null) });
   if (session.abort === abort) session.abort = null;
@@ -82,7 +84,10 @@ function connection(capabilities: readonly string[]): ProviderConnection {
   const handle = async (input: ProviderInput) => {
     switch (input.type) {
       case "catalog":
-        emit({ type: "catalog", requestId: input.requestId, catalog: { models: [{ id: "lanes", label: "Lanes", isDefault: true }], modes: [{ id: "default", label: "Default" }], defaultModel: "lanes", defaultMode: "default" } });
+        emit({ type: "catalog", requestId: input.requestId, catalog: { models: [
+          { id: "lanes", label: "Lanes", isDefault: true },
+          { id: "translation", label: "Translation" },
+        ], modes: [{ id: "default", label: "Default" }], defaultModel: "lanes", defaultMode: "default" } });
         return;
       case "sessions":
         emit({ type: "sessions", requestId: input.requestId, sessions: [] });
@@ -91,6 +96,7 @@ function connection(capabilities: readonly string[]): ProviderConnection {
         const persistence = input.persistence ?? { version: 1, data: { lanes: input.sessionId } };
         sessions.set(input.sessionId, { turn: 0, abort: null, answers: new Map() });
         emit({ type: "session.opened", requestId: input.requestId, sessionId: input.sessionId, capabilities, restoration: "core", persistence, title: input.config.title, cwd: input.config.cwd });
+        if (input.persistence && input.config.title === "Stored without a prompt") await new Promise((resolve) => setTimeout(resolve, 450));
         emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
         return;
       }

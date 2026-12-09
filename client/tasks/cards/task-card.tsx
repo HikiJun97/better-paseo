@@ -1,3 +1,4 @@
+import { useHomeDirectory } from "../../state/home-directory";
 import React, { memo, useMemo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Animated, Modal, Platform, Pressable, StyleSheet, View, useWindowDimensions, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle, type ViewProps, type ViewStyle } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
@@ -11,10 +12,11 @@ import { useCopy } from "../../ui/use-copy";
 import { toolbarLabel } from "../../i18n/toolbar-strings";
 import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { duration, PREVIEW_REVEAL } from "../../ui/tokens/motion";
+import { CARD_RADIUS } from "../../ui/tokens/card";
 import type { PermissionButton, StopPhase } from "../actions";
 import { activeStopChildren } from "../actions/stop-targets";
 import { useTasksLanguage, type TasksLanguage } from "../i18n";
-import { opensInPaseo, parentOpensInPaseo, turnRunning, type StatusKind, type TaskCard, type TaskChild } from "../model";
+import { archivable, opensInPaseo, parentOpensInPaseo, turnRunning, type StatusKind, type TaskCard, type TaskChild } from "../model";
 import { cardErrorReset, contextRatio, formatCardError, tildePath } from "./format";
 import { errorAction } from "./error-action";
 import { cardStart, cardTimer, cardWaitLength, startHint, timerHint, waitedHint, waitedLabel } from "./card-time";
@@ -45,9 +47,9 @@ import { CardContextMenu } from "./card-menu";
 import { PlanViewButton, TaskPlanDialog } from "./plan-dialog";
 import { bindContextMenu, openToolbarDetailsLayer } from "../../web";
 import { ArchivedTag, parentTag } from "./archived-tag";
-import { CascadeMenu, MENU, type MenuSection } from "../board/menu";
+import { CascadeMenu, MENU, type MenuSection } from "../../ui/menu/cascade-menu";
 import type { CardFilterKind, CardFilterState } from "../board/filter-options";
-import { layoutMenu } from "../board/menu-model";
+import { layoutMenu } from "../../ui/menu/menu-model";
 import { BUTTON_LINE, buttonOutline } from "../board/board-style";
 import { tipChrome } from "./panel";
 import { cardStrings, requestDividerLabel, requestTitle, subtaskSummary } from "./strings";
@@ -89,7 +91,7 @@ export interface CardCallbacks {
   /** Unarchive an archived task, if the daemon's CLI is reachable (as for Stop). */
   onUnarchive?(agentId: string): void;
   /** Archive a done task, as Paseo's own Archive does. */
-  onArchive?(agentId: string): void;
+  onArchive?(agentId: string, scope?: "self" | "tree"): void;
   onPermission?(card: TaskCard, button: PermissionButton): void;
   /** Request the details sheet or sidebar. */
   onDetails?(card: TaskCard): void;
@@ -455,8 +457,6 @@ export const OVERLAY_ROW_Z = 2;
 /** The search summary's own top margin, above its rule (`SearchHitSummary`). */
 const SEARCH_SUMMARY_GAP = 6;
 
-/** The card's corner radius (Linear's card). */
-const CARD_RADIUS = 8;
 /**
  * The subtask mark: a small dot by the top-right corner, this wide. Its centre
  * sits on the corner's diagonal, with the fold and the context ring
@@ -585,6 +585,7 @@ function ErrorDismissButton(props: { label: string; size: number; iconSize: numb
 // --- The card -----------------------------------------------------------------
 
 function TaskCardViewImpl(given: TaskCardViewProps) {
+  const home = useHomeDirectory();
   // An archived task has no Open, here or on its subtasks: Paseo would show another tab.
   // A provider subagent's card is read-only: no Stop, Mark read or Archive. It
   // shows its details as any card; Open opens its parent's tab (the board's `onOpen`).
@@ -623,11 +624,12 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   const layout = cardLayout(card, fields, compact);
   const query = props.searchQuery ?? "";
   const titleClip = useSearchClip(shownTitle, updatingTitle ? "" : query, 2);
-  const searchHits = useMemo(() => taskSearchHits(card, query, { ...cardLayout(card, fields, compact), path: layout.path && tildePath(card.location.cwd).toLowerCase().includes(query), title: !updatingTitle && titleClip.visible }, props.searchPrompt?.state === "ready" ? props.searchPrompt.text : undefined, props.searchPrompt?.field), [card, card.title, fields, compact, query, props.searchPrompt, updatingTitle, titleClip.visible]);
+  const searchHits = useMemo(() => taskSearchHits(card, query, { ...cardLayout(card, fields, compact), path: layout.path && tildePath(card.location.cwd, home).toLowerCase().includes(query), title: !updatingTitle && titleClip.visible }, props.searchPrompt?.state === "ready" ? props.searchPrompt.text : undefined, props.searchPrompt?.field, home), [card, card.title, fields, compact, query, props.searchPrompt, updatingTitle, titleClip.visible, home]);
   const hasHiddenHits = searchHits.some((hit) => !hit.visible);
   const minimalSummary = densityOf(fields) === "minimal" && hasHiddenHits;
+  const searchPromptUnavailable = props.searchPromptUnavailable || !card.autoReadTimeline || card.closed;
   const promptNote = query && props.searchPrompt && props.searchPrompt.state !== "ready" && props.searchPrompt.state !== "none"
-    ? props.searchPrompt.state === "error" || props.searchPromptUnavailable || card.closed
+    ? props.searchPrompt.state === "error" || props.searchPrompt.state === "idle" && searchPromptUnavailable
       ? props.searchPrompt.field === "conversation" ? strings.searchHits.conversationUnavailable : strings.searchHits.unavailable
       : props.searchPrompt.field === "conversation" ? strings.searchHits.conversationLoading : strings.searchHits.loading : undefined;
   const mark = (value: string, branch = false) => highlightText(value, query, tokens.isDark, branch);
@@ -642,6 +644,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   // A pointer's press shows at once; a finger's after a still 100 ms, and a scroll or the host's pan clears it.
   const cardPress = usePressCue(hovered);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [archiveMenuOpen, setArchiveMenuOpen] = useState(false);
   const [stopAll, setStopAll] = useState(false);
   // Standalone previews own their state; board cards and motion copies share the board's.
   const [localExpanded, setLocalExpanded] = useState(false);
@@ -654,14 +657,14 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   // The meta row's widths while a context ring shares it: the row, its text, and the archived tag.
   const [metaFit, setMetaFit] = useState({ row: 0, text: 0, tag: 0 });
   // Right click and tablet long press keep their window point.
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | "touch" | null>(null);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number; shortcut?: string } | "touch" | null>(null);
   // "View plan": the plan request it was opened on, so a newer plan closes it.
   const [planOpen, setPlanOpen] = useState<string | null>(null);
   useLayoutEffect(
     () =>
-      bindContextMenu(rootRef.current, (point, target) => {
+      bindContextMenu(rootRef.current, (point, target, shortcut) => {
         if ((target as Element | null)?.closest?.('[data-testid="task-card-menu"]')) return;
-        setMenuAt(point);
+        setMenuAt(shortcut ? { ...point, shortcut } : point);
       }),
     [],
   );
@@ -744,10 +747,10 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   const canUnarchive = card.archived === "agent" && !!props.onUnarchive;
   const unarchivePending = props.unarchivePending === true;
   const showUnarchive = canUnarchive && !compact && (TOUCH || hovered || unarchivePending);
-  // A done task can be archived from its card, before Open tab.
-  const canArchive = card.lane === "done" && !card.archived && !!props.onArchive;
+  // A task in review or done can be archived from its card, before Open tab.
+  const canArchive = archivable(card) && !!props.onArchive;
   const archivePending = props.archivePending === true;
-  const showArchive = canArchive && !compact && (TOUCH || hovered || archivePending);
+  const showArchive = canArchive && !compact && (TOUCH || hovered || archivePending || archiveMenuOpen);
   const showControl = showStop || showRead || showUnread || showOpen || showUnarchive || showArchive;
   const reducedMotion = useReducedMotion();
   const controlLeaving = useLeaving(showControl && !TOUCH, reducedMotion ? 0 : STOP_EXIT_MS);
@@ -825,7 +828,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
     borderColor: issue ? "transparent" : borderColor,
     backgroundColor: issue ? "transparent" : background,
     boxShadow: issue ? "none" : shadow,
-    zIndex: menuOpen || searchOpen ? 30 : hovered || cornerOpen ? 2 : 1,
+    zIndex: menuOpen || archiveMenuOpen || searchOpen ? 30 : hovered || cornerOpen ? 2 : 1,
     // Both Tab and composite navigation use the same outline. Unlike the
     // hover shadow it changes at once, so a departing focus cannot linger.
     ...(WEB ? { outlineStyle: props.focused && !issue ? "solid" : undefined, outlineWidth: 1, outlineColor: tokens.foregroundMuted, outlineOffset: 2 } : null),
@@ -839,19 +842,15 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
     fontWeight: weight,
   });
   const muted = tokens.foregroundMuted;
+  const sectionBorder = tokens.isDark ? look.buttonBorder : look.border;
   const block: ViewStyle = {
     marginTop: m.rowGap,
     paddingTop: m.rowGap,
-    borderTopWidth: 1,
-    borderTopColor: look.border,
   };
-  // The shared block rule is 1 px. A failed card's rules (its reason and its
-  // subtasks) are the 0.5 pt danger outline, selected or not. On the web that
-  // outline is an inset shadow, so the 1 px border has to be cleared first or
-  // it stays and the line reads as a whole pixel.
-  const failedRule: ViewStyle[] | null = failed
-    ? [{ borderTopWidth: 0 }, buttonOutline(look.failedBorder, { right: null, bottom: null, left: null })]
-    : null;
+  // Every inner block rule is 0.5 pt (inset box-shadow on web so Chromium does
+  // not snap it to 1 px); failed cards tint their reason and subtask rules in
+  // danger, selected or not.
+  const topRule = (color: string): ViewStyle => buttonOutline(color, { right: null, bottom: null, left: null });
 
   const location = card.location;
   const metaParts: string[] = [];
@@ -866,14 +865,14 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   // when the meta row has nothing to say. Its details card opens downwards
   // over the rows below, so the ring's row is raised above them while it shows.
   const ratio = contextRatio(card.context);
-  const ringFor = (line: number) =>
+  const ringFor = (line: number, hasHistory = false) =>
     layout.context && ratio !== null && card.context ? (
       <ContextMeter
         tokens={tokens}
         strings={strings}
         compact={compact}
         line={line}
-        nudge={ringNudge(m, line, scale)}
+        nudge={hasHistory ? 0 : ringNudge(m, line, scale)}
         context={card.context}
         ratio={ratio}
         cost={card.usage?.totalCostUsd ?? null}
@@ -887,15 +886,17 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   const avatar = layout.projectAvatar;
   const metaStyle = text(m.metaSize, m.metaLine, muted);
   const parentLabel = card.parent ? card.parent.title ?? strings.parentUnknown : null;
-  // An archived parent, itself or with its workspace, is tagged so beside its link.
-  // A link the plugin inferred says so, whatever the parent's state.
+  // Inferred links use the corner icon and put the parent's archive state in its tip.
   let parentArchive: string | null = null;
   if (card.parent?.archivedAs === "workspace") parentArchive = strings.workspaceArchived;
   else if (card.parent?.archivedAs === "agent" || (card.parent?.missing && card.parent.archived === true)) parentArchive = strings.archived;
-  const shownParentTag = parentTag(parentArchive, card.parent?.detached ? { label: strings.parentHistory, tip: strings.parentHistoryHint(parentArchive, card.parent.archived) } : null);
+  const historyTip = card.parent?.detached ? strings.parentHistoryHint(parentArchive, card.parent.archived) : null;
+  const shownParentTag = historyTip === null ? parentTag(parentArchive, null) : null;
+  const metaLine = Math.round(m.metaLine * scale);
+  const historySize = CONTEXT_RING_BITMAPS.card.size;
   // Beside a context ring the text fades out before it instead of ending in
   // an ellipsis: clipped, with the fade only once the text no longer fits.
-  const metaRing = hasMeta ? ringFor(m.metaLine) : null;
+  const metaRing = hasMeta ? ringFor(m.metaLine, historyTip !== null) : null;
   const clip = metaRing !== null;
   const fit = (key: keyof typeof metaFit) =>
     clip
@@ -909,7 +910,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   const clipText = clip ? CLIP_TEXT : null;
   const metaRow = hasMeta ? (
     <View
-      style={{ flexDirection: "row", alignItems: "center", gap: GAP, minHeight: Math.round(m.metaLine * scale), zIndex: ringZ }}
+      style={{ flexDirection: "row", alignItems: "center", gap: GAP, minHeight: metaLine, zIndex: ringZ }}
       testID="task-card-meta"
     >
       {avatar ? (
@@ -934,7 +935,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
                   lines(
                     layout.project && location.projectName && pair(strings.hint.project, location.projectName),
                     layout.workspace && location.workspaceName && pair(strings.hint.workspace, location.workspaceName),
-                    location.cwd && pair(strings.hint.path, tildePath(location.cwd)),
+                    location.cwd && pair(strings.hint.path, tildePath(location.cwd, home)),
                   ),
                 ),
               )}
@@ -955,7 +956,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
               {...parentHover.hoverProps}
               style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: PARENT_SHRINK, minWidth: 0, overflow: "hidden" }}
               testID="task-card-meta-parent"
-              {...hintProps(hint("parent", () => pair(strings.details.parent, card.parent?.detached && shownParentTag ? `${parentLabel} \u00b7 ${shownParentTag.label}` : parentLabel)))}
+              {...hintProps(hint("parent", () => pair(strings.details.parent, historyTip !== null ? `${parentLabel} \u00b7 ${strings.parentHistory}` : parentLabel)))}
             >
               <View style={{ flexShrink: 0 }}>
                 <Icon name="CornerLeftUp" size={Math.round(m.metaSize * scale)} color={parentHover.hovered ? tokens.foreground : muted} />
@@ -972,12 +973,24 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
           {metaCut ? <EdgeFade color={background} /> : null}
         </View>
         {shownParentTag !== null ? (
-          <View {...tipProps(shownParentTag.tip ?? pair(strings.details.parent, shownParentTag.label))} style={{ marginLeft: ARCHIVED_TAG_GAP, flexShrink: 0 }} onLayout={fit("tag")} testID="task-card-meta-parent-tag-tip">
+          <View {...tipProps(pair(strings.details.parent, shownParentTag.label))} style={{ marginLeft: ARCHIVED_TAG_GAP, flexShrink: 0 }} onLayout={fit("tag")} testID="task-card-meta-parent-tag-tip">
             <ArchivedTag tokens={tokens} label={shownParentTag.label} icon={shownParentTag.icon} testID="task-card-meta-archived" />
           </View>
         ) : null}
       </View>
       {metaRing}
+      {historyTip !== null ? (
+        <View
+          {...tipProps(historyTip)}
+          accessible
+          accessibilityRole="image"
+          accessibilityLabel={`${strings.parentHistory} · ${historyTip}`}
+          style={{ width: historySize, height: metaLine, flexShrink: 0, justifyContent: "center", marginRight: -ringNudge(m, m.metaLine, scale) }}
+          testID="task-card-meta-history"
+        >
+          <Icon name="Unlink" size={historySize} color={muted} />
+        </View>
+      ) : null}
     </View>
   ) : null;
 
@@ -1145,10 +1158,10 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
         {...pill}
         testID="pill-path"
         icon="FolderOpen"
-        label={tildePath(location.cwd)}
+        label={tildePath(location.cwd, home)}
         copy={copyOf(location.cwd, "Copy path")}
         onLongPress={longPress}
-        hint={hint("path", () => pair(strings.hint.path, tildePath(location.cwd)))}
+        hint={hint("path", () => pair(strings.hint.path, tildePath(location.cwd, home)))}
       />,
     );
   } else if (layout.folder && location.folder) {
@@ -1161,7 +1174,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
         label={location.folder}
         copy={copyOf(location.folder, "Copy folder name")}
         onLongPress={longPress}
-        hint={hint("folder", () => lines(pair(strings.hint.folder, location.folder!), tildePath(location.cwd)))}
+        hint={hint("folder", () => lines(pair(strings.hint.folder, location.folder!), tildePath(location.cwd, home)))}
       />,
     );
   }
@@ -1330,7 +1343,15 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
       testID="task-card-unread"
     />
   );
-  const archiveButton = (onPhone: boolean, hug = false) => (
+  const archiveChildren = card.children.filter((child) => child.kind !== "provider");
+  const archiveButton = (onPhone: boolean, hug = false) => archiveChildren.length > 0 ? (
+    <ArchiveSplitControl tokens={tokens} strings={strings} pending={archivePending} disabled={!!taskOperationIssue(card, "archive")}
+      compact={onPhone} hug={hug} line={buttonHeight} menuOpen={archiveMenuOpen} count={archiveChildren.length} theme={theme}
+      menuLeft={canOpen} hint={hint("action-archive", () => strings.details.archive)}
+      onToggleMenu={() => setArchiveMenuOpen((open) => !open)} onCloseMenu={() => setArchiveMenuOpen(false)}
+      onPick={(scope) => { setArchiveMenuOpen(false); props.onArchive?.(card.id, scope); }}
+      closeMenuLabel={toolbarLabel("Close menu", language)} />
+  ) : (
     <CardButton
       label={strings.details.archive}
       look="archive"
@@ -1471,7 +1492,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
     <View
       style={[
         block,
-        failedRule,
+        topRule(failed ? look.failedBorder : look.border),
         { flexDirection: "row", alignItems: "flex-start", gap: GAP },
       ]}
       testID="task-card-reason"
@@ -1533,9 +1554,9 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
     layout.permission && permission ? (
       // The divider replaces the block's rule. As much room above and below it
       // as any block keeps around its rule (the block's gap adds 8 below).
-      <View style={[block, { borderTopWidth: 0, paddingTop: 0, marginTop: m.rowGap, gap: 8, zIndex: answerRow ? footerZ : undefined }]} testID="task-card-permission">
+      <View style={[block, { paddingTop: 0, marginTop: m.rowGap, gap: 8, zIndex: answerRow ? footerZ : undefined }]} testID="task-card-permission">
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: m.rowGap - 8 }} testID="task-card-question-divider">
-          <View style={{ flex: 1, height: 0.5, backgroundColor: mix(look.border, tokens.status.warning, 0.12) }} />
+          <View style={{ flex: 1, ...(WEB ? { height: 1, transform: [{ scaleY: BUTTON_LINE }], transformOrigin: "center" } : { height: BUTTON_LINE }), backgroundColor: mix(look.border, tokens.status.warning, 0.12) }} />
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 }}>
             <Text numberOfLines={1} ellipsizeMode="tail" style={[text(11, 16, tokens.status.warning, "600"), { flexShrink: 1 }]}>{requestDividerLabel(permission.kind, strings)}</Text>
             {dividerWait ? <Text style={text(11, 16, tokens.status.warning)}>·</Text> : null}
@@ -1545,7 +1566,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
               </View>
             ) : null}
           </View>
-          <View style={{ flex: 1, height: 0.5, backgroundColor: mix(look.border, tokens.status.warning, 0.12) }} />
+          <View style={{ flex: 1, ...(WEB ? { height: 1, transform: [{ scaleY: BUTTON_LINE }], transformOrigin: "center" } : { height: BUTTON_LINE }), backgroundColor: mix(look.border, tokens.status.warning, 0.12) }} />
         </View>
         {/* The divider names the request, so its text starts at the card's edge, over its answers. */}
         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: GAP }}>
@@ -1579,7 +1600,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
 
   const todoList = fields.plan && props.todo?.items.length ? (
     <SubtaskPanel expanded={todoExpanded} animated={props.animated} testID="task-card-todo-panel">
-      <View style={{ marginTop: 8, borderTopWidth: 1, borderTopColor: look.border, paddingTop: 4 }} testID="task-card-todo">
+      <View style={[{ marginTop: 8, paddingTop: 4 }, topRule(sectionBorder)]} testID="task-card-todo">
         {props.todo.items.map((item, index) => <TodoRow key={item.id ?? index} item={item} last={index === props.todo!.items.length - 1} compact={compact} theme={theme} tokens={tokens} background={background} animated={props.animated} />)}
       </View>
     </SubtaskPanel>
@@ -1589,7 +1610,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   const subtaskList =
     layout.subtasks ? (
       <SubtaskPanel expanded={expanded} animated={props.animated}>
-        <View style={[block, failedRule, { paddingTop: m.rowGap - 4 }]} testID="task-card-subtasks">
+        <View style={[block, { paddingTop: m.rowGap - 4 }, topRule(failed ? look.failedBorder : sectionBorder)]} testID="task-card-subtasks">
           {card.children.map((child) => (
             <SubtaskRow
               key={child.id}
@@ -1669,7 +1690,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
       ? () => props.onOpen?.(card.id)
       : undefined;
 
-  const hiddenHitsRow = hasHiddenHits && !minimalSummary ? <SearchHitSummary hits={searchHits} query={query} tokens={tokens} theme={theme} language={language} phone={compact} minimal={false} onOpenChange={setSearchOpen} promptNote={promptNote} onRetry={props.searchPrompt?.state === "error" && !props.searchPrompt.unavailable && !props.searchPromptUnavailable && !card.closed && props.onSearchPromptRetry ? () => props.onSearchPromptRetry?.(card) : undefined} /> : null;
+  const hiddenHitsRow = hasHiddenHits && !minimalSummary ? <SearchHitSummary hits={searchHits} query={query} tokens={tokens} theme={theme} language={language} phone={compact} minimal={false} onOpenChange={setSearchOpen} promptNote={promptNote} onRetry={props.searchPrompt?.state === "error" && !props.searchPrompt.unavailable && !searchPromptUnavailable && props.onSearchPromptRetry ? () => props.onSearchPromptRetry?.(card) : undefined} /> : null;
   const cornerLayer = (issue && hit !== null) || cornerMark ? (
     <>
       {issue && hit !== null ? (
@@ -1695,7 +1716,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
       </View> : null}
     </>
   );
-  const footRow = minimalSummary ? <View style={{ marginTop: m.rowGap, minHeight: footHeight, zIndex: footerZ, flexDirection: "row", alignItems: "center" }}><SearchHitSummary hits={searchHits} query={query} tokens={tokens} theme={theme} language={language} phone={compact} minimal rowHeight={footHeight} onOpenChange={setSearchOpen} promptNote={promptNote} onRetry={props.searchPrompt?.state === "error" && !props.searchPrompt.unavailable && !props.searchPromptUnavailable && !card.closed && props.onSearchPromptRetry ? () => props.onSearchPromptRetry?.(card) : undefined} />{footerContent}</View> : footer;
+  const footRow = minimalSummary ? <View style={{ marginTop: m.rowGap, minHeight: footHeight, zIndex: footerZ, flexDirection: "row", alignItems: "center" }}><SearchHitSummary hits={searchHits} query={query} tokens={tokens} theme={theme} language={language} phone={compact} minimal rowHeight={footHeight} onOpenChange={setSearchOpen} promptNote={promptNote} onRetry={props.searchPrompt?.state === "error" && !props.searchPrompt.unavailable && !searchPromptUnavailable && props.onSearchPromptRetry ? () => props.onSearchPromptRetry?.(card) : undefined} />{footerContent}</View> : footer;
   // Below the title, in order. Each starts `m.rowGap` under the row above it,
   // except the search summary's 6 pt rule (`SearchHitSummary`).
   // A request's controls come before its section; any other card ends with them.
@@ -1792,6 +1813,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
       {menuAt ? (
         <CardContextMenu
           point={menuAt === "touch" ? null : menuAt}
+          shortcut={menuAt === "touch" ? undefined : menuAt.shortcut}
           card={card}
           strings={strings}
           theme={theme}
@@ -1813,7 +1835,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
             stopAllLeading: <StopTreeGlyph tokens={tokens} color={tokens.danger} />,
             read: canRead && !readPending ? () => props.onRead?.(card) : undefined,
             unread: canUnread && !unreadPending ? () => props.onUnread?.(card) : undefined,
-            unarchive: canUnarchive ? () => props.onUnarchive?.(card.id) : undefined,
+            unarchive: canUnarchive && !unarchivePending ? () => props.onUnarchive?.(card.id) : undefined,
             archive: canArchive && !archivePending ? () => props.onArchive?.(card.id) : undefined,
             filters: props.onFilter && props.filterState ? { state: props.filterState(card), select: (by) => props.onFilter?.(card, by) } : undefined,
           }}
@@ -2509,6 +2531,222 @@ function StopControl(props: StopControlProps) {
           <View ref={stageRef} collapsable={false} testID="task-card-stop-menu-stage" onLayout={measureMenu} style={{ flex: 1 }}>
             <Pressable accessibilityLabel={props.closeMenuLabel} testID="task-card-stop-menu-backdrop" onPress={props.onCloseMenu} style={StyleSheet.absoluteFill} />
             <View accessibilityViewIsModal pointerEvents={menuOrigin ? "box-none" : "none"} testID="task-card-stop-menu-anchor"
+              style={{ position: "absolute", left: menuOrigin?.left ?? 0, top: menuOrigin?.top ?? 0, width: STOP_MENU_WIDTH, opacity: menuOrigin ? 1 : 0 }}>
+              {menu}
+            </View>
+          </View>
+        </Modal>
+      ) : null}
+    </Animated.View>
+  );
+}
+
+
+interface ArchiveSplitControlProps {
+  tokens: TaskTokens;
+  strings: ReturnType<typeof cardStrings>;
+  pending: boolean;
+  disabled: boolean;
+  compact: boolean;
+  hug?: boolean;
+  line: number;
+  menuOpen: boolean;
+  count: number;
+  theme: PluginTheme;
+  onToggleMenu(): void;
+  onCloseMenu(): void;
+  onPick(scope: "self" | "tree"): void;
+  closeMenuLabel: string;
+  menuLeft?: boolean;
+  hint?: string;
+}
+
+function ArchiveSplitControl(props: ArchiveSplitControlProps) {
+  const { tokens, strings, compact } = props;
+  const scale = useTasksFontScale();
+  const stopping = props.pending || props.disabled;
+  const archiveHover = useHover();
+  const chevronHover = useHover();
+  const pillHovered = archiveHover.hovered || chevronHover.hovered;
+  const pulse = useLiftPress(pillHovered, "control", !stopping);
+  const anchorRef = useRef<View>(null);
+  const menuRef = useRef<View>(null);
+  const stageRef = useRef<View>(null);
+  const [menuOrigin, setMenuOrigin] = useState<{ left: number; top: number } | null>(null);
+  const archiveSections: MenuSection[] = [
+    {
+      key: "archive",
+      items: [
+        {
+          key: "only",
+          label: strings.archiveOnly,
+          leading: <Icon name="Archive" size={MENU.icon} color={tokens.card.archiveText} />,
+          onSelect: () => props.onPick("self"),
+        },
+        {
+          key: "all",
+          label: strings.archiveWithChildren,
+          leading: <StopTreeGlyph tokens={tokens} color={tokens.card.archiveText} />,
+          hint: String(props.count),
+          onSelect: () => props.onPick("tree"),
+        },
+      ],
+    },
+  ];
+  const hue = buttonHue(tokens, "archive");
+  const color = hue.color;
+  const archiveLift = stopping ? surfaceLift(false, false) : surfaceLift(pillHovered, pulse.pressed, undefined, "control", pulse.input);
+  const baseHeight = compact ? COMPACT_CARD_BUTTON_HEIGHT : cardButtonHeight();
+  const height = taskControlHeight(baseHeight, scale);
+  const round = compact ? 7 : 6;
+  const iconSize = compact ? 14 : 13;
+  const label = strings.details.archive;
+  const chevronWidth = compact ? 36 : 26;
+  const fit = useActionFit(label, `${scale}|${useWindowDimensions().fontScale}`, baseHeight + chevronWidth, 2 * (compact ? 12 : 10) + iconSize + 4 + chevronWidth);
+  const segment: ViewStyle = {
+    ...(compact ? { minHeight: height, paddingVertical: 4 } : { height }),
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    ...webTransition,
+  };
+  const menuHeight = layoutMenu(archiveSections, scale).height + 2 * StyleSheet.hairlineWidth;
+  useLayoutEffect(() => {
+    if (Platform.OS === "web" && props.menuOpen) {
+      return openToolbarDetailsLayer(menuRef.current, anchorRef.current, compact ? "above" : "below");
+    }
+  }, [props.menuOpen, compact, props.menuLeft, menuHeight]);
+  const measureMenu = () => {
+    stageRef.current?.measureInWindow((sx, sy, sw, sh) => {
+      anchorRef.current?.measureInWindow((x, y, width, anchorHeight) => {
+        const below = y - sy + anchorHeight + 4;
+        const above = y - sy - menuHeight - 6;
+        const preferred = compact || below + menuHeight > sh - 8 ? above : below;
+        setMenuOrigin({
+          left: Math.max(8, Math.min(x - sx + (props.menuLeft ? 0 : width - STOP_MENU_WIDTH), sw - STOP_MENU_WIDTH - 8)),
+          top: Math.max(8, Math.min(preferred, sh - menuHeight - 8)),
+        });
+      });
+    });
+  };
+  const menu = (
+    <CascadeMenu
+      sections={archiveSections}
+      theme={props.theme}
+      width={STOP_MENU_WIDTH}
+      top={Platform.OS === "web" && !compact ? 4 : 0}
+      align="left"
+      anchorRef={anchorRef}
+      onClose={props.onCloseMenu}
+      testID="task-card-archive-split-menu"
+    />
+  );
+  return (
+    <Animated.View
+      ref={anchorRef}
+      collapsable={false}
+      style={{
+        flexDirection: "row",
+        ...(compact ? { flexGrow: 1, flexShrink: 0, flexBasis: 0, minWidth: height, ...(props.hug ? { flexGrow: 0 } : null) } : { flexShrink: 0, height }),
+        alignSelf: "center",
+        marginVertical: compact ? 0 : (Math.round(props.line * scale) - height) / 2,
+        zIndex: 40,
+        borderRadius: round,
+        backgroundColor: "transparent",
+        ...pulse.style,
+        ...fit.style,
+        ...(compact && props.hug && !fit.iconOnly && fit.full !== null ? { width: fit.full } : null),
+      }}
+      testID="task-card-archive-split"
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={stopping ? { disabled: true, busy: props.pending } : undefined}
+        disabled={stopping}
+        onPress={pulse.guard(() => props.onPick("self"))}
+        onPressIn={pulse.onPressIn}
+        onPressOut={pulse.onPressOut}
+        onTouchStart={pulse.onTouchStart}
+        onTouchMove={pulse.onTouchMove}
+        onTouchEnd={pulse.onTouchEnd}
+        onTouchCancel={pulse.onTouchCancel}
+        {...archiveHover.hoverProps}
+        {...hintProps(fit.iconOnly ? props.hint : undefined)}
+        style={({ pressed }) => [
+          segment,
+          NO_BORDER,
+          {
+            flexGrow: 1, flexShrink: 0, flexBasis: "auto",
+            gap: 4,
+            paddingHorizontal: fit.iconOnly ? 0 : compact ? 12 : 10,
+            backgroundColor: "transparent",
+            overflow: "hidden",
+            borderTopLeftRadius: round,
+            borderBottomLeftRadius: round,
+            borderTopRightRadius: 0,
+            borderBottomRightRadius: 0,
+            opacity: stopping ? 0.6 : 1,
+          },
+        ]}
+      >
+        {props.pending ? (
+          <SpinnerRing size={iconSize} color={color} testID="task-card-archive-split-spinner" />
+        ) : (
+          <Icon name="Archive" size={iconSize} color={color} />
+        )}
+        {fit.iconOnly ? null : <Text onLayout={fit.labelLayout} numberOfLines={1} style={{ flexShrink: 0, ...fit.labelStyle, textAlign: "center", fontSize: F.sm, fontWeight: "500", color }}>
+          {label}
+        </Text>}
+      </Pressable>
+      <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={strings.archiveOptions}
+          disabled={stopping}
+          onPress={pulse.guard(props.onToggleMenu)}
+          onPressIn={pulse.onPressIn}
+          onPressOut={pulse.onPressOut}
+          onTouchStart={pulse.onTouchStart}
+          onTouchMove={pulse.onTouchMove}
+          onTouchEnd={pulse.onTouchEnd}
+          onTouchCancel={pulse.onTouchCancel}
+          {...chevronHover.hoverProps}
+          style={({ pressed }) => [
+            segment,
+            {
+              width: compact ? 36 : 26,
+              backgroundColor: props.menuOpen ? hue.hover : "transparent",
+              overflow: "hidden",
+              borderTopRightRadius: round,
+              borderBottomRightRadius: round,
+              opacity: stopping ? 0.6 : 1,
+            },
+          ]}
+        >
+          <View
+            pointerEvents="none"
+            testID="task-card-archive-split-divider"
+            style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: BUTTON_LINE, backgroundColor: withAlpha(hue.border, 0.4) }}
+          />
+          <Icon name={compact ? "ChevronUp" : "ChevronDown"} size={compact ? 14 : 13} color={color} />
+        </Pressable>
+      <View
+          pointerEvents="none"
+          testID="task-card-archive-split-outline"
+          style={[StyleSheet.absoluteFill, liftedButtonOutline(tokens, hue.border, false, archiveLift), { borderRadius: round, opacity: stopping ? 0.6 : 1 }]}
+        />
+      {props.menuOpen ? Platform.OS === "web" ? (
+        <View ref={menuRef} collapsable={false} testID="task-card-archive-split-menu-layer"
+          style={{ position: "absolute", top: compact ? -(menuHeight + 6) : height,
+            ...(props.menuLeft ? { left: 0 } : { right: 0 }), width: STOP_MENU_WIDTH,
+            height: menuHeight + (compact ? 6 : 4), padding: 0 }}>
+          {menu}
+        </View>
+      ) : (
+        <Modal visible transparent animationType="none" statusBarTranslucent onShow={measureMenu} onRequestClose={props.onCloseMenu}>
+          <View ref={stageRef} collapsable={false} testID="task-card-archive-split-menu-stage" onLayout={measureMenu} style={{ flex: 1 }}>
+            <Pressable accessibilityLabel={props.closeMenuLabel} testID="task-card-archive-split-menu-backdrop" onPress={props.onCloseMenu} style={StyleSheet.absoluteFill} />
+            <View accessibilityViewIsModal pointerEvents={menuOrigin ? "box-none" : "none"} testID="task-card-archive-split-menu-anchor"
               style={{ position: "absolute", left: menuOrigin?.left ?? 0, top: menuOrigin?.top ?? 0, width: STOP_MENU_WIDTH, opacity: menuOrigin ? 1 : 0 }}>
               {menu}
             </View>

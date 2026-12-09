@@ -6,11 +6,13 @@ import { space } from "../components/theme-tokens";
 import { unselectable } from "../components/selection";
 import { useCopy, type CopyFeedback } from "./use-copy";
 import { useHover } from "./use-hover";
+import { timelineActionFill, timelineActionRadius, timelineActionSize } from "./timeline-actions";
 import { iconHoverSize } from "./icon-hover-size";
 import { UI_SCALE } from "./tokens/typography";
 
 /** Visual box; `hitSlop` brings the touch target to 32 (plan §3.8, §3.11). */
-const BOX = 24;
+export const COPY_BUTTON_BOX = 24;
+const BOX = COPY_BUTTON_BOX;
 const HIT_SLOP = (32 - BOX) / 2;
 const ICON = 14;
 
@@ -22,6 +24,7 @@ interface CopyButtonProps {
   /** Accessibility label, and the visible label when `showLabel` is set. */
   label?: string;
   showLabel?: boolean;
+  timelineAction?: boolean;
 }
 
 /**
@@ -35,6 +38,7 @@ export function CopyButton({
   feedback = "icon",
   label = "Copy",
   showLabel = false,
+  timelineAction = false,
 }: CopyButtonProps) {
   const { copied, copy } = useCopy();
   const { hovered, hoverProps } = useHover();
@@ -54,6 +58,7 @@ export function CopyButton({
       {...hoverProps}
       style={({ pressed }) => [
         styles.button,
+        timelineAction && { borderRadius: timelineActionRadius },
         showLabel && styles.withLabel,
         showLabel && hovered && { backgroundColor: tokens.v2.surface1 },
         showLabel && pressed && { backgroundColor: tokens.v2.surface2 },
@@ -62,11 +67,13 @@ export function CopyButton({
       {({ pressed }) => <>
       <View pointerEvents="none" testID={!showLabel && (hovered || pressed) ? "copy-icon-fill" : undefined}
         style={[styles.icon, !showLabel && (hovered || pressed) && {
-          width: iconHoverSize(ICON), height: iconHoverSize(ICON), borderRadius: iconHoverSize(ICON) / 2,
+          width: timelineAction ? timelineActionSize : iconHoverSize(ICON),
+          height: timelineAction ? timelineActionSize : iconHoverSize(ICON),
+          borderRadius: timelineAction ? timelineActionRadius : iconHoverSize(ICON) / 2,
           // The same fill as a toolbar icon. surface1 is the code block itself, so a hover in that colour never shows.
-          backgroundColor: tokens.v2.surface2,
+          backgroundColor: timelineAction ? timelineActionFill(tokens, pressed) : tokens.v2.surface2,
         }]}>
-        <Icon name={copied ? "Check" : "Copy"} size={ICON} color={color} />
+        <Icon name={copied ? "Check" : "Copy"} size={ICON} color={timelineAction && (hovered || pressed) ? tokens.foreground : color} />
       </View>
       {showLabel ? (
         <Text

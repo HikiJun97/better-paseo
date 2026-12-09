@@ -3,12 +3,18 @@ import { Pressable, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { MarkdownView } from "../../components/markdown/markdown-view";
+import { useSelectionActions } from "../../components/selection-actions";
+import { SelectionTranslationScope } from "../../translation/ui";
+import { InlineTranslation, InlineTranslateButton, InlineTranslationNotice, type InlineTranslationState } from "../../translation/inline";
 import { variantMetrics } from "../../components/markdown/render/styles";
 import { useThemeTokens } from "../../components/theme-tokens";
 import { useEnhancerPreferences } from "../../preferences";
+import { useCodexProvider } from "../../state/provider-family";
 import { HoverPreviewContext } from "../../ui/hover-preview";
 import { useCopy } from "../../ui/use-copy";
+import { useHover } from "../../ui/use-hover";
 import { HoverControl } from "../hover-control";
+import { hoverFill } from "../hover-fill";
 import type { QuestionContext } from "../data/question-context";
 import type { TasksLanguage } from "../i18n";
 import { TaskText as Text, HOST_FONT as F, HOST_LINE, useTasksFontAdjustment } from "../typography";
@@ -32,12 +38,17 @@ type NoteProps = {
   theme: PluginTheme;
   language: TasksLanguage;
   compact?: boolean;
+  translationAgentId?: string;
+  provider?: string;
 };
 
 export function QuestionContextNote(props: NoteProps) {
   const { context } = props.read;
   if (context.state === "idle" || context.state === "none") return null;
   if (context.state === "error") return <NoteError {...props} />;
+  if (context.state === "ready" && props.translationAgentId) return <InlineTranslation agentId={props.translationAgentId} kind="assistant_message" text={context.text} streaming={false}>
+    {(translation) => <NoteBody {...props} ready={context} translation={translation} />}
+  </InlineTranslation>;
   return <NoteBody {...props} ready={context.state === "ready" ? context : null} />;
 }
 
@@ -59,13 +70,16 @@ function NoteError(props: NoteProps) {
 }
 
 /** The note read (`ready`), or three placeholder lines while it is read. */
-function NoteBody(props: NoteProps & { ready: Extract<QuestionContext, { state: "ready" }> | null }) {
+function NoteBody(props: NoteProps & { ready: Extract<QuestionContext, { state: "ready" }> | null; translation?: InlineTranslationState }) {
   const { ready } = props;
   const [expanded, setExpanded] = useState(false);
   const preferences = useEnhancerPreferences();
+  const codex = useCodexProvider(props.provider);
   const prose = useThemeTokens(props.theme, preferences);
+  useSelectionActions(prose, !!props.translationAgentId && preferences.selectionActions);
   const adjustment = useTasksFontAdjustment();
   const { copied, copy } = useCopy();
+  const { hovered, hoverProps } = useHover();
   const tokens = taskTokens(props.theme);
   const colors = props.theme.colors;
   const words = cardStrings(props.language).questions;
@@ -73,6 +87,7 @@ function NoteBody(props: NoteProps & { ready: Extract<QuestionContext, { state: 
   const box = { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: colors.surface1 };
   const font = Math.round(prose.typography.content.size * 0.9 * adjustment);
   const line = variantMetrics(preferences.markdownVariant, font, props.compact === true).bodyLineHeight;
+  const text = props.translation?.active && props.translation.view?.status === "done" ? props.translation.view.result.translation : ready?.text;
   const at = ready?.timestamp ? Date.parse(ready.timestamp) : NaN;
   return <View testID="task-question-note" style={{ gap: 8 }}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 28 }}>
@@ -80,16 +95,24 @@ function NoteBody(props: NoteProps & { ready: Extract<QuestionContext, { state: 
       <Text style={[meta, { color: colors.foreground, fontWeight: "600" }]}>{words.context}</Text>
       {Number.isFinite(at) ? <Text numberOfLines={1} style={[meta, { flexShrink: 1 }]}>· {formatRelative(Date.now() - at, props.language)}</Text> : null}
       <View style={{ flex: 1 }} />
-      {ready ? <HoverControl base={colors.surface0} foreground={colors.foreground} accessibilityRole="button" accessibilityLabel={words.copyContext} {...tipProps(words.copyContext)} onPress={() => { void copy(ready.text, { label: "Copy agent note" }); }}
+      <View testID="task-question-note-actions" style={{ flexDirection: "row", alignItems: "center" }}>
+      {props.translation ? <InlineTranslateButton state={props.translation} theme={props.theme} base={colors.surface0} testID="task-question-note-translate" /> : null}
+      {ready ? <Pressable accessibilityRole="button" accessibilityLabel={words.copyContext} {...tipProps(words.copyContext)} {...hoverProps} onPress={() => { void copy(ready.text, { label: "Copy agent note" }); }}
         hitSlop={4} testID="task-question-note-copy" style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center" }}>
-        <Icon name={copied ? "Check" : "Copy"} size={14} color={copied ? tokens.success : colors.foregroundMuted} />
-      </HoverControl> : null}
+        {({ pressed }) => <View pointerEvents="none" testID="task-question-note-copy-fill" style={{ width: 24, height: 24, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: hoverFill(colors.surface0, colors.foreground, hovered, pressed, "transparent") }}>
+          <Icon name={copied ? "Check" : "Copy"} size={14} color={copied ? tokens.success : colors.foregroundMuted} />
+        </View>}
+      </Pressable> : null}
+      </View>
     </View>
+    {props.translation ? <InlineTranslationNotice state={props.translation} theme={props.theme} /> : null}
     {ready ? <View style={box}>
       <FoldedText id="task-question-note" language={props.language} tokens={tokens} line={line} limit={props.compact ? NOTE_LINES.compact : NOTE_LINES.wide}
         expanded={expanded} fadeColor={colors.surface1} touch={props.compact} onToggle={() => setExpanded((open) => !open)}>
         <HoverPreviewContext.Provider value>
-          <MarkdownView text={ready.text} tokens={prose} variant={preferences.markdownVariant} compact={props.compact === true} size={font} />
+          {props.translationAgentId ? <SelectionTranslationScope agentId={props.translationAgentId} kind="assistant_message" streaming={false}>
+            <MarkdownView text={text!} codexDirectives={codex} tokens={prose} variant={preferences.markdownVariant} compact={props.compact === true} size={font} />
+          </SelectionTranslationScope> : <MarkdownView text={text!} codexDirectives={codex} tokens={prose} variant={preferences.markdownVariant} compact={props.compact === true} size={font} />}
         </HoverPreviewContext.Provider>
       </FoldedText>
     </View> : <View testID="task-question-note-loading" accessible accessibilityRole="progressbar" accessibilityLabel={words.contextLoading} style={box}>

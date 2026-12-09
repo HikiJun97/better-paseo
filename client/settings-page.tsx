@@ -1,19 +1,23 @@
+import { useHomeDirectory } from "./state/home-directory";
 import { UPDATE_INDICATOR_COLOR } from "./ui/update-indicator";
 import { useRpc } from "@getpaseo/plugin/client";
 import { updateCheckRpc } from "../shared/update-check";
 import { hasAgentUpdate, type AgentUpdate } from "../shared/agent-updates";
+import { TimelineTranslationSettings } from "./translation/settings";
+import { clearTranslationSettingsTarget, translationSettingsTarget } from "./translation/navigation";
 import { useAgentUpdates } from "./agent-updates";
 import { recordPluginUpdate, useKnownPluginUpdate } from "./tasks/board/update-indicator";
 import { openTerminalRpc, updateCommand } from "../shared/open-terminal";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type ViewStyle } from "react-native";
 import { copyText, Icon, TextInput } from "@getpaseo/plugin/client/ui";
-import { DETAILS_FONT_SIZE_DEFAULT, DETAILS_FONT_SIZE_MIN, DETAILS_FONT_SIZE_MAX, clampDetailsFontSize } from "../shared/preferences-settings";
+import { DETAILS_FONT_SIZE_DEFAULT, DETAILS_FONT_SIZE_MIN, DETAILS_FONT_SIZE_MAX, PASS_THROUGH_TOOLS_MAX_LENGTH, clampDetailsFontSize } from "../shared/preferences-settings";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { codeSurface, itemRootFont } from "./components/host-font-escape";
 import { radiusV2, space, buildThemeTokens, inlineCodeColor, type ExtendedThemeTokens } from "./components/theme-tokens";
 import { ensureEmbeddedFonts } from "./components/embed-fonts";
 import { pluginRoot } from "./components/focus-ring";
+import { MarkdownView } from "./components/markdown/markdown-view";
 import { useHostAppearance } from "./ui/tokens/host-appearance-shim";
 import { useHostLanguageVersion } from "./i18n/host-language";
 import { surfaceProps } from "./components/view-props";
@@ -51,7 +55,7 @@ import { SettingsPreview } from "./settings-preview";
 import { selectionCodeText } from "./components/selection-actions";
 import { CommandBand } from "./ui/command-band";
 import { SelectableSpan, SelectableText } from "./ui/prose-text";
-import { PHONE_PREVIEW_WIDTH, PlainButton, Section, SectionNote, Segmented, SettingsTips, SettingRow, Toggle, controlStyles, settingsTextStyle, type PageLook } from "./settings-controls";
+import { Group, PHONE_PREVIEW_WIDTH, PlainButton, ResetRow, Section, SectionNote, Segmented, SettingsTips, SettingRow, Toggle, controlStyles, settingsTextStyle, type PageLook } from "./settings-controls";
 import { FileOpenChoices } from "./settings-file-open";
 import { installedEditorsRpc } from "../shared/file-rpc";
 import { FILE_OPEN_APPS, type FileOpenApp } from "../shared/file-open-apps";
@@ -63,7 +67,8 @@ import { SETTINGS_STRINGS, type SettingsStrings } from "./i18n/settings-page-str
 import { describeMonoSource } from "./settings-mono-source";
 import { ProviderLogo, providerBrand } from "./components/provider-logo";
 import { tildePath } from "./tasks/cards/format";
-import { releaseNoteLine } from "./release-notes";
+import { releaseNotesMarkdown } from "./release-notes";
+import { selectionColorProps } from "./components/text-selection";
 
 /** What the settings page says about the daemon store, or null when all is well. */
 function storageHint(sync: SyncStatus, t: SettingsStrings): string | null {
@@ -115,19 +120,39 @@ const INLINE_CODE_OPTIONS: ReadonlyArray<{
 
 type PreviewDevice = "desktop" | "mobile";
 
-/** A fixed viewport shows how extra work steps push the reply down. */
+/** A fixed viewport (100 x 80 units) shows how extra work steps push the reply down. */
 function TimelineLevelIllustration({ level, tokens }: { level: TimelineLevel; tokens: ExtendedThemeTokens }) {
-  const stepWidths = level === "simple" ? [] : level === "standard" ? [50, 38] : [50, 36, 56, 42];
-  const replyWidths = level === "simple" ? [80, 72, 80, 76, 46] : level === "standard" ? [80, 74, 48] : [80];
+  const at = (y: number) => `${y / 80 * 100}%` as const;
+  const stepWidths = level === "detailed" ? [50, 36, 56, 42] : [];
+  // Standard folds a turn's work into a "worked for" line and an edited-files card.
+  const workEnd = level === "standard" ? 56 : 25 + stepWidths.length * 9;
+  const replyWidths = level === "simple" ? [80, 72, 80, 76, 46] : level === "standard" ? [80, 48] : [80];
+  const bar = (key: string, left: number, top: number, width: number, color: string, height = 4.25) =>
+    <View key={key} style={{ position: "absolute", left: `${left}%`, top: at(top), width: `${width}%`, height: `${height}%`, borderRadius: 4, backgroundColor: color }} />;
   return (
     <View accessible={false} style={{ width: "100%", aspectRatio: 1.25, borderWidth: 1, borderRadius: 6, borderColor: tokens.v2.border, backgroundColor: tokens.v2.surface0, overflow: "hidden" }}>
       <View style={{ position: "absolute", left: "40%", top: "8.75%", width: "54%", height: "15%", borderRadius: 9, backgroundColor: tokens.userSurface }} />
-      {stepWidths.length > 0 ? <View style={{ position: "absolute", left: "6%", top: "31.25%", width: "88%", height: level === "standard" ? "22.5%" : "45%", borderRadius: 5, backgroundColor: tokens.accentBg }} /> : null}
+      {level === "standard" ? <>
+        {bar("worked-icon", 10, 23.6, 4.2, tokens.foregroundSubtle)}
+        {bar("worked", 18, 23.6, 24, tokens.foregroundSubtle)}
+        <View style={{ position: "absolute", left: "6%", top: at(30), width: "88%", height: at(24), borderWidth: 1, borderRadius: 5, borderColor: tokens.v2.border, backgroundColor: tokens.accentBg }} />
+        {bar("files-icon", 10, 33.4, 4.2, tokens.accent)}
+        {bar("files", 18, 33.4, 34, tokens.foregroundMuted)}
+        {bar("files-add", 72, 33.4, 9, tokens.row.diffAdd)}
+        {bar("files-del", 83, 33.4, 6, tokens.row.diffDel)}
+        <View style={{ position: "absolute", left: "6%", top: at(39.5), width: "88%", height: 1, backgroundColor: tokens.v2.border }} />
+        {[40, 28].map((width, index) => <React.Fragment key={index}>
+          {bar(`file-${index}`, 18, 42.6 + index * 6, width, tokens.foregroundSubtle, 3.6)}
+          {bar(`file-add-${index}`, 76, 42.6 + index * 6, 5, tokens.row.diffAdd, 3.6)}
+          {bar(`file-del-${index}`, 83, 42.6 + index * 6, 6, tokens.row.diffDel, 3.6)}
+        </React.Fragment>)}
+      </> : null}
+      {stepWidths.length > 0 ? <View style={{ position: "absolute", left: "6%", top: "31.25%", width: "88%", height: "45%", borderRadius: 5, backgroundColor: tokens.accentBg }} /> : null}
       {stepWidths.map((width, index) => <React.Fragment key={index}>
-        <View style={{ position: "absolute", left: "11%", top: `${(25 + index * 9 + 2.4) / 80 * 100}%`, width: "4.2%", aspectRatio: 1, borderRadius: 20, backgroundColor: tokens.accent }} />
-        <View style={{ position: "absolute", left: "19%", top: `${(25 + index * 9 + 2.8) / 80 * 100}%`, width: `${width}%`, height: "4.25%", borderRadius: 4, backgroundColor: tokens.foregroundSubtle }} />
+        <View style={{ position: "absolute", left: "11%", top: at(25 + index * 9 + 2.4), width: "4.2%", aspectRatio: 1, borderRadius: 20, backgroundColor: tokens.accent }} />
+        {bar(`step-${index}`, 19, 25 + index * 9 + 2.8, width, tokens.foregroundSubtle)}
       </React.Fragment>)}
-      {replyWidths.map((width, index) => <View key={index} style={{ position: "absolute", left: "10%", top: `${(29 + stepWidths.length * 9 + index * 9 + 2.2) / 80 * 100}%`, width: `${width}%`, height: "5.75%", borderRadius: 4, backgroundColor: tokens.foreground }} />)}
+      {replyWidths.map((width, index) => bar(`reply-${index}`, 10, workEnd + 4 + index * 9 + 2.2, width, tokens.foreground, 5.75))}
     </View>
   );
 }
@@ -139,26 +164,33 @@ const SWATCH_SLOP = (44 - SWATCH) / 2;
 const RINGED_SWATCH = SWATCH + 8;
 
 /**
- * The custom family on web: free text, saved when the field is left or
- * submitted rather than per keystroke, since every change restyles the whole
- * timeline. A family the browser lacks falls back through the stack.
+ * Save text when the field is left or submitted so typing does not redraw the timeline.
  */
-function CustomMonoInput({ value, look }: { value: string; look: PageLook }) {
-  const { tokens, t } = look;
+function CommitOnLeaveInput({ value, label, placeholder, maxLength, onCommit, look }: {
+  value: string;
+  label: string;
+  placeholder: string;
+  maxLength?: number;
+  onCommit: (next: string) => void;
+  look: PageLook;
+}) {
+  const { tokens } = look;
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
   const commit = () => {
     const next = draft.trim();
-    if (next !== value) updateEnhancerPreferences({ customMonoFont: next });
+    setDraft(next);
+    if (next !== value) onCommit(next);
   };
   return (
     <TextInput
-      accessibilityLabel={t.customMono}
+      accessibilityLabel={label}
       value={draft}
       onChangeText={setDraft}
       onBlur={commit}
       onSubmitEditing={commit}
-      placeholder={t.customMonoPlaceholder}
+      placeholder={placeholder}
+      maxLength={maxLength}
       placeholderTextColor={tokens.foregroundSubtle}
       autoCapitalize="none"
       autoCorrect={false}
@@ -543,30 +575,14 @@ function PreviewPanel({
   );
 }
 
-/** Reset needs a second press within a few seconds: it reaches every client of the host. */
 function ResetButton({ look }: { look: PageLook }) {
-  const { tokens, t } = look;
-  const [armed, setArmed] = useState(false);
-  useEffect(() => {
-    if (!armed) return;
-    const timer = setTimeout(() => setArmed(false), RESET_ARM_MS);
-    return () => clearTimeout(timer);
-  }, [armed]);
+  const { t } = look;
   return (
-    <View style={styles.reset}>
-      <PlainButton
-        label={armed ? t.resetConfirm : t.resetDefaults}
-        onPress={() => {
-          if (!armed) return setArmed(true);
-          setArmed(false);
-          resetEnhancerPreferences();
-        }}
-        look={look}
+    <Group look={look}>
+      <ResetRow first look={look} title={t.resetDefaults} description={t.resetDescription}
+        confirmDescription={t.resetConfirmDescription} onReset={resetEnhancerPreferences}
       />
-      <Text style={[styles.rowNote, settingsTextStyle(tokens, -1), { color: armed ? tokens.warning : tokens.foregroundMuted, fontFamily: tokens.fontUi }]}>
-        {t.resetDescription}
-      </Text>
-    </View>
+    </Group>
   );
 }
 
@@ -665,16 +681,20 @@ function UpdateDot() {
 }
 
 function AgentVersionRow({ entry, look }: { entry: AgentUpdate; look: PageLook }) {
+  const home = useHomeDirectory();
   const [expanded, setExpanded] = useState(false);
   const { copied, copy } = useCopy();
   const { t, tokens, compact } = look;
   const text = { ...settingsTextStyle(tokens, -1), color: tokens.foregroundMuted, fontFamily: tokens.fontUi };
   const methods = { npm: "npm", homebrew: "Homebrew", native: t.agentNative, unknown: t.agentUnknownMethod };
-  const statuses = { available: t.agentUpdateTo(entry.latest ?? "—"), current: t.versionUpToDate, error: t.agentCheckFailed, unknown: t.agentUnknownVersion };
+  const statuses = { available: t.agentUpdateTo(entry.latest ?? "—"), current: t.versionUpToDate, reference: t.agentReferenceVersion(entry.latest ?? "—"), error: t.agentCheckFailed, unknown: t.agentUnknownVersion };
   const status = statuses[entry.status].replace(/[.\u3002]+$/, "");
   const statusColor = entry.status === "available" ? tokens.danger : entry.status === "error" || entry.status === "unknown" ? tokens.warning : tokens.foregroundMuted;
   const brand = providerBrand(entry.provider);
-  const executable = entry.executable ? tildePath(entry.executable) : t.agentUnknownExecutable;
+  const executable = entry.server ? t.agentOpenCodeServer : entry.executable ? tildePath(entry.executable, home) : t.agentUnknownExecutable;
+  let source = t.agentLatestSource;
+  if (entry.releaseSource === "antigravity") source = t.agentAntigravitySource;
+  if (entry.releasePackage) source = entry.status === "reference" ? t.agentReferencePackage(entry.releasePackage) : t.agentLatestPackage(entry.releasePackage);
   return <View testID={`agent-version-${entry.provider}`} style={{ borderTopWidth: 1, borderTopColor: tokens.v2.border }}>
     <Pressable
       testID={`agent-version-toggle-${entry.provider}`}
@@ -709,20 +729,20 @@ function AgentVersionRow({ entry, look }: { entry: AgentUpdate; look: PageLook }
       <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={14} color={tokens.foregroundSubtle} />
     </Pressable>
     {expanded ? <View testID={`agent-version-details-${entry.provider}`} style={[styles.agentDetails, { paddingLeft: compact ? space.lg : 58 }]}>
-      <Text selectable style={[text, { fontFamily: tokens.fontMono }]}>{executable}</Text>
+      <Text selectable {...selectionColorProps()} style={[text, { fontFamily: tokens.fontMono }]}>{executable}</Text>
       <View style={styles.agentDetailLine}>
         <Text style={text}>{t.versionInstalled}: {entry.current ?? "—"}</Text>
-        <Text style={text}>{t.versionDirectory}: {entry.latest ?? "—"}</Text>
+        <Text style={text}>{entry.status === "reference" ? t.agentReferenceLabel : t.versionDirectory}: {entry.latest ?? "—"}</Text>
         <Text style={text}>{t.agentInstallMethod}: {methods[entry.method]}</Text>
       </View>
-      {entry.latest ? <Text style={text}>{entry.releasePackage ? t.agentLatestPackage(entry.releasePackage) : t.agentLatestSource}</Text> : null}
+      {entry.latest ? <Text style={text}>{source}</Text> : null}
       {entry.issue ? <Text accessibilityRole="alert" style={[text, { color: tokens.warning }]}>{t.agentIssues[entry.issue]}</Text> : null}
       {entry.status === "available" ? <>
         <View style={styles.agentDetailLine}>
           <PlainButton label={t.versionWorkspaceTerminal} disabled onPress={() => {}} look={look} />
           {entry.command ? <PlainButton label={copied ? t.versionCommandCopied : t.versionCopyCommand} onPress={() => { void copy(entry.command!); }} look={look} /> : null}
         </View>
-        {entry.command ? <Text selectable style={[text, { fontFamily: tokens.fontMono }]}>{entry.command}</Text> : <Text style={text}>{t.agentOriginalInstaller}</Text>}
+        {entry.command ? <Text selectable {...selectionColorProps()} style={[text, { fontFamily: tokens.fontMono }]}>{entry.command}</Text> : <Text style={text}>{t.agentOriginalInstaller}</Text>}
         <Text style={text}>{t.versionWorkspaceTerminalUnavailable}</Text>
       </> : null}
     </View> : null}
@@ -802,18 +822,8 @@ function VersionSection({ look, language, version, autoUpdateCheck, native, agen
     <View style={{ paddingHorizontal: space.lg, paddingVertical: look.compact ? 11 : 14 }}>
       {state.notes.status === "available"
         ? <View style={{ gap: space.lg }}>
-            {state.notes.releases.map((release) => <View key={release.version} style={{ gap: space.sm }}>
-              <Text style={[settingsTextStyle(look.tokens, -1), { color: look.tokens.foregroundMuted, fontFamily: look.tokens.fontUi, fontWeight: "600" }]}>{release.version}</Text>
-              <View style={{ gap: 8 }}>
-                {release[language].map((item, index) => {
-                  const line = releaseNoteLine(item);
-                  if (line.kind === "heading") return <Text key={index} accessibilityRole="header" style={[settingsTextStyle(look.tokens, -1), { marginTop: index === 0 ? 0 : space.sm, color: look.tokens.foreground, fontFamily: look.tokens.fontUi, fontWeight: "600" }]}>{line.text}</Text>;
-                  return <View key={index} style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
-                    <View style={{ width: 5, height: 5, borderRadius: 3, marginTop: Math.round((look.tokens.typography.ui.size - 1) * 1.4 / 2 - 2.5), backgroundColor: look.tokens.foregroundMuted }} />
-                    <Text style={{ flex: 1, minWidth: 0, color: look.tokens.foreground, fontFamily: look.tokens.fontUi, ...settingsTextStyle(look.tokens, -1) }}>{line.text}</Text>
-                  </View>;
-                })}
-              </View>
+            {state.notes.releases.map((release) => <View key={release.version} testID={`release-notes-${release.version}`}>
+              <MarkdownView text={releaseNotesMarkdown(release, language)} tokens={look.tokens} variant="document" compact={look.compact} blockSelection={false} />
             </View>)}
           </View>
         : <Text style={[styles.rowNote, settingsTextStyle(look.tokens, -1), { color: look.tokens.foregroundMuted, fontFamily: look.tokens.fontUi }]}>
@@ -830,6 +840,8 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
   const preferences = useEnhancerPreferences();
   // The selected settings section persists across page mounts.
   const tab = useSettingsTab();
+  const [translationTarget] = useState(translationSettingsTarget);
+  useEffect(() => { if (translationTarget) clearTranslationSettingsTarget(); }, [translationTarget]);
   const version = useVersionCheck(host.id);
   const knownUpdate = useKnownPluginUpdate(host.id);
   const agents = useAgentUpdates(host.id);
@@ -910,17 +922,6 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
           look={look}
           first
         />
-        {chat ? <SettingRow title={t.timelineTitle} description={t.timelineDescription} look={look} stacked
-          control={<View accessibilityRole="radiogroup" accessibilityLabel={t.timelineTitle} style={{ flexDirection: "row", gap: 8 }}>
-            {([ ["simple", t.timelineSimple, t.timelineSimpleDescription], ["standard", t.timelineStandard, t.timelineStandardDescription], ["detailed", t.timelineDetailed, t.timelineDetailedDescription] ] as const).map(([value, label, description]) => (
-              <Pressable key={value} accessibilityRole="radio" aria-checked={preferences.timelineLevel === value} accessibilityState={{ checked: preferences.timelineLevel === value }} onPress={() => updateEnhancerPreferences({ timelineLevel: value })}
-                style={{ flex: 1, minWidth: 0, padding: 10, gap: 6, borderWidth: 1, borderRadius: 8, borderColor: preferences.timelineLevel === value ? tokens.accent : tokens.v2.border }}>
-                <TimelineLevelIllustration level={value} tokens={tokens} />
-                <Text style={[settingsTextStyle(tokens), { color: tokens.foreground, fontFamily: tokens.fontUi }]}>{label}{value === "standard" ? ` · ${t.timelineDefault}` : ""}</Text>
-                <Text style={[settingsTextStyle(tokens, -1), { color: tokens.foregroundMuted, fontFamily: tokens.fontUi }]}>{description}</Text>
-              </Pressable>
-            ))}
-          </View>} /> : null}
         <SettingRow
           title={t.languageTitle}
           description={<SettingsTips items={t.languageTips} look={look} />}
@@ -958,7 +959,21 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
           look={look}
           stacked
         />
+        {chat ? <SettingRow title={t.timelineTitle} description={t.timelineDescription} look={look} stacked
+          control={<View accessibilityRole="radiogroup" accessibilityLabel={t.timelineTitle} style={{ width: look.compact ? "100%" : 300, maxWidth: "100%", flexDirection: "row", gap: space.sm }}>
+            {([ ["simple", t.timelineSimple, t.timelineSimpleDescription], ["standard", t.timelineStandard, t.timelineStandardDescription], ["detailed", t.timelineDetailed, t.timelineDetailedDescription] ] as const).map(([value, label, description]) => (
+              <Pressable key={value} accessibilityRole="radio" aria-checked={preferences.timelineLevel === value} accessibilityState={{ checked: preferences.timelineLevel === value }} onPress={() => updateEnhancerPreferences({ timelineLevel: value })}
+                style={{ flex: 1, minWidth: 0, padding: space.sm, gap: space.sm, borderWidth: 1, borderRadius: radiusV2.card, borderColor: preferences.timelineLevel === value ? tokens.accent : tokens.v2.border }}>
+                <TimelineLevelIllustration level={value} tokens={tokens} />
+                <Text style={[settingsTextStyle(tokens), { color: tokens.foreground, fontFamily: tokens.fontUi }]}>{label}{value === "standard" ? ` · ${t.timelineDefault}` : ""}</Text>
+                <Text style={[settingsTextStyle(tokens, -1), { color: tokens.foregroundMuted, fontFamily: tokens.fontUi }]}>{description}</Text>
+              </Pressable>
+            ))}
+          </View>} /> : null}
       </Section>
+
+      {/* Translation also serves the Tasks board, which does not depend on the chat switch. */}
+      {!translationTarget ? <TimelineTranslationSettings look={look} /> : null}
 
       <Section title={t.sectionAppearance} look={look}>
         <SettingRow
@@ -1039,7 +1054,13 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
                     look={look}
                   />
                 ) : (
-                  <CustomMonoInput value={preferences.customMonoFont} look={look} />
+                  <CommitOnLeaveInput
+                    value={preferences.customMonoFont}
+                    label={t.customMono}
+                    placeholder={t.customMonoPlaceholder}
+                    onCommit={(customMonoFont) => updateEnhancerPreferences({ customMonoFont })}
+                    look={look}
+                  />
                 )
               ) : null
             }
@@ -1197,6 +1218,54 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
           disabled={!preferences.assistantMarkdown}
         />
         <SettingRow
+          title={t.passThroughToolsTitle}
+          description={t.passThroughToolsDescription}
+          control={
+            <CommitOnLeaveInput
+              value={preferences.passThroughTools}
+              label={t.passThroughToolsTitle}
+              placeholder="mcp__paseo_video__show_video, paseo_video"
+              maxLength={PASS_THROUGH_TOOLS_MAX_LENGTH}
+              onCommit={(passThroughTools) => updateEnhancerPreferences({ passThroughTools })}
+              look={look}
+            />
+          }
+          look={look}
+          stacked
+        />
+        <SettingRow
+          title={t.googleFaviconsTitle}
+          description={t.googleFaviconsDescription}
+          control={
+            <Toggle
+              value={preferences.googleFavicons}
+              onChange={(googleFavicons) => updateEnhancerPreferences({ googleFavicons })}
+              label={t.googleFaviconsTitle}
+              look={look}
+              disabled={!preferences.assistantMarkdown}
+            />
+          }
+          look={look}
+          disabled={!preferences.assistantMarkdown}
+        />
+        {native ? null : (
+          <SettingRow
+            title={t.linkTitlesTitle}
+            description={t.linkTitlesDescription}
+            control={
+              <Toggle
+                value={preferences.linkTitles}
+                onChange={(linkTitles) => updateEnhancerPreferences({ linkTitles })}
+                label={t.linkTitlesTitle}
+                look={look}
+                disabled={!preferences.assistantMarkdown}
+              />
+            }
+            look={look}
+            disabled={!preferences.assistantMarkdown}
+          />
+        )}
+        <SettingRow
           title={t.markdownStyleTitle}
           description={t.markdownStyleDescription}
           control={
@@ -1216,7 +1285,38 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
           stacked
           disabled={!preferences.assistantMarkdown}
         />
-        {native ? null : (
+        <SettingRow
+          title={t.replyFooterTitle}
+          description={t.replyFooterDescription}
+          control={
+            <Toggle
+              value={preferences.showReplyFooter}
+              onChange={(showReplyFooter) => updateEnhancerPreferences({ showReplyFooter })}
+              label={t.replyFooterTitle}
+              look={look}
+              disabled={!preferences.assistantMarkdown}
+            />
+          }
+          look={look}
+          disabled={!preferences.assistantMarkdown}
+        />
+        {native ? (
+          <SettingRow
+            title={t.tableTextTitle}
+            description={t.tableTextDescription}
+            control={
+              <Toggle
+                value={preferences.tableTextSelection}
+                onChange={(tableTextSelection) => updateEnhancerPreferences({ tableTextSelection })}
+                label={t.tableTextTitle}
+                look={look}
+                disabled={!preferences.assistantMarkdown}
+              />
+            }
+            look={look}
+            disabled={!preferences.assistantMarkdown}
+          />
+        ) : (
           <SettingRow
             title={t.selectionTitle}
             description={t.selectionDescription}
@@ -1395,10 +1495,11 @@ export function BetterPaseoSettingsPage({ theme, layout, host }: PluginSurfacePr
         ) : null}
       </View>
 
+      {tab === "display" && translationTarget ? <TimelineTranslationSettings look={look} /> : null}
       {tab === "version" ? (
         <VersionSection key={host.id} look={look} language={resolveLanguage(preferences.language)} version={version} autoUpdateCheck={preferences.autoUpdateCheck} native={native} agents={agents} host={host} knownUpdate={knownUpdate} />
       ) : tab === "tasks" ? (
-        <TasksSettingsPanel look={look} theme={theme} side={side} hostId={host?.id} />
+        <TasksSettingsPanel look={look} theme={theme} side={side} hostId={host?.id} layout={{ compact, platform }} />
       ) : side ? (
         <View style={styles.columns}>
           <View style={styles.optionsColumn}>
@@ -1422,7 +1523,6 @@ const TWO_COLUMN_MIN = 960;
 const PREVIEW_MIN_HEIGHT = 320;
 /** Window height the side preview leaves for Paseo's header and the page's own padding. */
 const PREVIEW_WINDOW_MARGIN = 140;
-const RESET_ARM_MS = 4000;
 /** React Native's types lack `sticky`; React Native Web passes it through to CSS. */
 const stickyColumn = (Platform.OS === "web" ? { position: "sticky", top: space.lg } : null) as ViewStyle | null;
 
@@ -1527,6 +1627,5 @@ const styles = {
       borderRadius: radiusV2.bubble,
       padding: space.lg,
     },
-    reset: { gap: space.sm },
   }),
 };

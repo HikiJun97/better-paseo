@@ -1,3 +1,4 @@
+vi.mock("../../client/state/home-directory", () => ({ useHomeDirectory: () => "/Users/dev" }));
 import React from "react";
 import TestRenderer, { act, type ReactTestInstance } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,7 +21,11 @@ vi.mock("../../client/web", async (original) => ({
     return () => { if (id) hover.delete(id); };
   },
 }));
-vi.mock("@getpaseo/plugin/client", () => ({ useRpc: () => actions.reveal }));
+vi.mock("@getpaseo/plugin/client", () => ({
+  useRpc: () => actions.reveal,
+  usePaseo: () => ({}),
+  useSettings: () => ({ status: "loading" }),
+}));
 // Node has no matchMedia, which reads as touch and hides Open folder; these are mouse sidebars.
 vi.mock("../../client/ui/use-input-capabilities", async (original) => ({
   ...await original<object>(),
@@ -146,13 +151,13 @@ describe("sidebar action tips", () => {
     const root = await render(<TaskDetailCards {...details("en", "sample-running", { onMenu() {} })} />);
     for (const id of ["detail-menu", "detail-close"]) {
       const button = () => host(root, id);
-      expect(StyleSheet.flatten(button().props.style)).toMatchObject({ borderRadius: StyleSheet.flatten(button().props.style).width / 2, borderColor: "transparent" });
+      expect(StyleSheet.flatten(button().props.style)).toMatchObject({ borderRadius: 6, borderColor: "transparent" });
       await act(async () => button().props.onHoverIn());
       const fill = () => host(root, `${id}-fill`);
       const icon = button().find((node) => (node.type as unknown) === "Icon");
-      const diameter = Math.round(icon.props.size * 1.7);
+      const diameter = 24;
       expect(fill().find((node) => (node.type as unknown) === "Icon")).toBe(icon);
-      expect(StyleSheet.flatten(fill().props.style)).toMatchObject({ width: diameter, height: diameter, borderRadius: diameter / 2, backgroundColor: detailColors(taskTokens(THEME)).rowHover });
+      expect(StyleSheet.flatten(fill().props.style)).toMatchObject({ width: diameter, height: diameter, borderRadius: 6, backgroundColor: detailColors(taskTokens(THEME)).rowHover });
       expect(StyleSheet.flatten(button().props.style)).toMatchObject({ borderWidth: StyleSheet.hairlineWidth, borderColor: "transparent" });
       await act(async () => button().props.onHoverOut());
       expect(StyleSheet.flatten(fill().props.style).backgroundColor).toBe("transparent");
@@ -308,7 +313,7 @@ describe("sidebar action tips", () => {
     };
     await act(async () => host(root, "sidebar-group-tab-FolderKanban").props.onPress());
     expectLines(rows()[0]!, "Payments", "~/code/payments");
-    expectLines(rows()[1]!, "Website", "~/code/website");
+    expectLines(rows()[1]!, "Website", "/home/dev/code/website");
     expectLines(rows()[2]!, "Server", "/srv/server");
     expect(rows()[3]!.props.style.height).toBe(touch ? 44 : 36);
     await act(async () => rows()[0]!.props.onPress());
@@ -497,7 +502,7 @@ describe("sidebar action tips", () => {
 });
 
 describe("sidebar tips in the board layer", () => {
-  it.each(["E", "S", "A", "G", ",", "]", "/", "Esc", "Space", "空格"])("keeps tooltip prose intact and renders the %s shortcut separately", async (shortcut) => {
+  it.each(["E", "S", "⇧S", "A", "⇧A", "G", ",", "]", "/", "Esc", "Space", "空格"])("keeps tooltip prose intact and renders the %s shortcut separately", async (shortcut) => {
     vi.useFakeTimers();
     const listeners = new Map<string, (event: unknown) => void>();
     const root = {

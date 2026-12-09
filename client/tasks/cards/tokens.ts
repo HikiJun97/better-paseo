@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { mix } from "../../components/theme-tokens";
 import { themeKey } from "../../ui/tokens/theme-key";
+import { CARD_SHADOW } from "../../ui/tokens/card";
 
 /**
  * The board's derived colours (prototype 6.1), computed from the host theme.
@@ -83,6 +84,8 @@ export interface CardTokens {
   pillFill: string;
   /** Foreground at 7% (10% dark). Kept for contrast and subtask rows; buttons do not paint it on hover or press. */
   controlHover: string;
+  /** A picked segment (the details tabs) on the card: foreground at 9% (14% dark), so it stands off a surface2 card. */
+  segmentOn: string;
   /** The 1 s background after a parent link scrolled here. */
   highlight: string;
   /** The card the details sidebar shows: the accent at 7% over the card, and its border mixed 45% towards the accent. */
@@ -123,8 +126,8 @@ export interface CardTokens {
   archiveText: string;
 }
 
-const STATUS_LIGHT = { running: "#268ae0", warning: "#b37824", success: "#299f51", danger: "#f12e2f" } as const;
-const STATUS_DARK = { running: "#5caaf6", warning: "#db932e", success: "#35c264", danger: "#f7796d" } as const;
+export const STATUS_LIGHT = { running: "#268ae0", warning: "#b37824", success: "#299f51", danger: "#f12e2f" } as const;
+export const STATUS_DARK = { running: "#5caaf6", warning: "#db932e", success: "#35c264", danger: "#f7796d" } as const;
 /** Archive's yellow, kept clear of the warning orange: Tailwind yellow-500, yellow-400 on a dark theme. */
 const ARCHIVE_LIGHT = "#eab308";
 const ARCHIVE_DARK = "#facc15";
@@ -214,13 +217,6 @@ export function buildTaskTokens(colors: PluginTheme["colors"]): TaskTokens {
   };
 }
 
-// Shadows are the one place the card darkens with plain black: a shadow is the
-// absence of light whatever the palette. Only its strength follows the theme.
-const SHADOW = {
-  light: { rest: "0px 1px 2px rgba(0, 0, 0, 0.06)", hover: "0px 2px 6px rgba(0, 0, 0, 0.14)" },
-  dark: { rest: "0px 1px 2px rgba(0, 0, 0, 0.18)", hover: "0px 2px 6px rgba(0, 0, 0, 0.38)" },
-} as const;
-
 function cardTokens(colors: PluginTheme["colors"], isDark: boolean, danger: string, amber: string, green: string): CardTokens {
   const background = isDark ? colors.surface2 : colors.surface0;
   const fg = colors.foreground;
@@ -235,13 +231,14 @@ function cardTokens(colors: PluginTheme["colors"], isDark: boolean, danger: stri
     background,
     hoverBackground: mix(background, fg, 0.04),
     border: colors.border,
-    shadow: SHADOW[isDark ? "dark" : "light"].rest,
-    shadowHover: SHADOW[isDark ? "dark" : "light"].hover,
-    buttonShadowHover: SHADOW[isDark ? "dark" : "light"].hover,
+    shadow: CARD_SHADOW[isDark ? "dark" : "light"].rest,
+    shadowHover: CARD_SHADOW[isDark ? "dark" : "light"].hover,
+    buttonShadowHover: CARD_SHADOW[isDark ? "dark" : "light"].hover,
     pillBorder: mix(colors.border, fg, isDark ? 0.08 : 0.05),
     buttonBorder: mix(colors.border, fg, isDark ? 0.2 : 0.05),
     pillFill: mix(background, fg, isDark ? 0.06 : 0.035),
     controlHover: mix(background, fg, isDark ? 0.1 : 0.07),
+    segmentOn: mix(background, fg, isDark ? 0.14 : 0.09),
     highlight: mix(background, colors.accent, isDark ? 0.12 : 0.08),
     current: mix(background, colors.accent, isDark ? 0.1 : 0.07),
     currentBorder: mix(colors.border, colors.accent, 0.45),

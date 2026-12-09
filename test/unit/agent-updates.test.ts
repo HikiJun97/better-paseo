@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAgentUpdateCheck, customReleasePackage, identifyInstallation, parseAgentDiagnostic } from "../../server/agent-updates";
-import { hasAgentUpdate, agentUpdatesRpc } from "../../shared/agent-updates";
+import { createServer } from "node:http";
+import { createAgentUpdateCheck, customReleasePackage, identifyInstallation, parseAgentDiagnostic, openCodeServerVersion, antigravityLatest } from "../../server/agent-updates";
+import { hasAgentUpdate, agentUpdatesRpc, retainAgentUpdates } from "../../shared/agent-updates";
 
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
@@ -14,10 +15,219 @@ async function finish(check: ReturnType<typeof createAgentUpdateCheck>, paseo: P
   return agentUpdatesRpc.output.parse(check("status", paseo));
 }
 function api(entries = [entry("codex")], read = async () => ({ diagnostic: diagnostic("/opt/codex") })) {
-  return { providers: { snapshot: vi.fn(async () => ({ entries })), diagnostic: vi.fn(read) } } as unknown as Parameters<ReturnType<typeof createAgentUpdateCheck>>[1];
+  return { providers: { snapshot: vi.fn(async () => ({ entries })), diagnostic: vi.fn(read) }, config: { get: vi.fn(async () => ({ config: { providers: {} } })) } } as unknown as Parameters<ReturnType<typeof createAgentUpdateCheck>>[1];
 }
 const fetchVersion = vi.fn(async () => new Response(JSON.stringify({ latest: "1.2.0" }))) as unknown as typeof fetch;
 const identify = vi.fn(async () => ({ method: "unknown" as const, command: null }));
+
+it.each([["1.5.14", "current", false], ["1.5.15", "available", true]])("checks a verified official Antigravity against manifest %s", async (latest, status, available) => {
+  const paseo = api([entry("antigravity", true, "custom")], async () => ({ diagnostic: diagnostic("/opt/agy", "1.5.14") }));
+  const fetchManifest = vi.fn(async () => new Response(JSON.stringify({ version: latest }))) as unknown as typeof fetch;
+  const check = createAgentUpdateCheck({ fetchVersion: fetchManifest, identify, officialAgy: async () => true, agyLatest: (fetcher) => antigravityLatest(fetcher, "darwin", "arm64") });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ current: "1.5.14", latest, status, updateAvailable: available, method: "native", releaseSource: "antigravity", command: "'/opt/agy' update", issue: null });
+});
+
+it("does not treat an unverified Antigravity command as official, including an override", async () => {
+  const paseo = api([entry("antigravity")], async () => ({ diagnostic: diagnostic("/opt/agy", "1.5.14") }));
+  const fetchManifest = vi.fn(fetchVersion);
+  const officialAgy = vi.fn(async () => false);
+  const check = createAgentUpdateCheck({ fetchVersion: fetchManifest as unknown as typeof fetch, identify, officialAgy, customSource: async () => null });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ latest: null, status: "unknown", issue: "release_source_unknown" });
+  vi.mocked(paseo.config.get).mockResolvedValue({ config: { providers: { antigravity: { command: ["/opt/agy"] } } } } as never);
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ latest: null, status: "unknown" });
+  expect(officialAgy).toHaveBeenCalledTimes(2);
+  expect(fetchManifest).not.toHaveBeenCalled();
+});
+
+it("reports an official manifest failure without claiming a version", async () => {
+  const paseo = api([entry("antigravity")], async () => ({ diagnostic: diagnostic("/opt/agy", "1.5.14") }));
+  const check = createAgentUpdateCheck({ fetchVersion: vi.fn(async () => new Response("invalid")) as unknown as typeof fetch, identify, officialAgy: async () => true, agyLatest: (fetcher) => antigravityLatest(fetcher, "darwin", "arm64") });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ latest: null, status: "error", issue: "latest_fetch_failed" });
+});
+
+it.each([["gemini", "@google/gemini-cli"], ["claude", "@anthropic-ai/claude-code"]])("verifies an inherited %s installation from its parent package", async (parent, packageName) => {
+  const dir = await mkdtemp(join(tmpdir(), "better-paseo-inherited-owner-")); directories.push(dir);
+  const root = join(await realpath(dir), "lib/node_modules", packageName);
+  await mkdir(root, { recursive: true });
+  await writeFile(join(root, "package.json"), JSON.stringify({ name: packageName, version: "1.0.0" }));
+  const executable = join(root, "cli.js"); await writeFile(executable, "");
+  const paseo = api([entry("copy", true, "custom")], async () => ({ diagnostic: diagnostic(executable, "1.0.0") }));
+  vi.mocked(paseo.config.get).mockResolvedValue({ config: { providers: { copy: { extends: "middle" }, middle: { extends: parent } } } } as never);
+  const check = createAgentUpdateCheck({ fetchVersion, identify });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ releasePackage: packageName, status: "available", updateAvailable: true });
+  await writeFile(join(root, "package.json"), JSON.stringify({ name: packageName, version: "0.9.0" }));
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ releasePackage: packageName, status: "reference", updateAvailable: false });
+});
+
+it("verifies overridden built-in commands before claiming an update", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "better-paseo-override-owner-")); directories.push(dir);
+  const root = join(await realpath(dir), "lib/node_modules/@openai/codex");
+  await mkdir(root, { recursive: true });
+  await writeFile(join(root, "package.json"), JSON.stringify({ name: "@openai/codex", version: "1.0.0" }));
+  const executable = join(root, "cli.js"); await writeFile(executable, "");
+  const paseo = api([entry("codex")], async () => ({ diagnostic: diagnostic(executable) }));
+  vi.mocked(paseo.config.get).mockResolvedValue({ config: { providers: { codex: { command: [executable] } } } } as never);
+  const check = createAgentUpdateCheck({ fetchVersion, identify });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ status: "available", updateAvailable: true });
+  await writeFile(join(root, "package.json"), JSON.stringify({ name: "@openai/codex", version: "0.9.0" }));
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ status: "reference", updateAvailable: false, command: null });
+});
+
+it("shows a configured parent provider as a reference without claiming a verified update", async () => {
+  const paseo = api([entry("copy-one", true, "custom"), entry("copy-two", true, "custom")], async () => ({ diagnostic: diagnostic("/different/wrapper", "1.0.0") }));
+  vi.mocked(paseo.config.get).mockResolvedValue({ config: { providers: { "copy-one": { extends: "codex", env: { SECRET: "secret-value" } }, "copy-two": { extends: "copy-one" } } } } as never);
+  const check = createAgentUpdateCheck({ fetchVersion, identify, customSource: async () => null });
+  check("check", paseo);
+  const result = await finish(check, paseo);
+  expect(result.entries).toEqual(["copy-one", "copy-two"].map((provider) => expect.objectContaining({ provider, current: "1.0.0", latest: "1.2.0", status: "reference", releasePackage: "@openai/codex", updateAvailable: false, command: null })));
+  expect(paseo.config.get).toHaveBeenCalledOnce();
+  expect(JSON.stringify(result)).not.toContain("secret-value");
+  expect(hasAgentUpdate(result)).toBe(false);
+});
+
+it("reports configuration failure without claiming a reference or leaking errors", async () => {
+  const paseo = api([entry("custom", true, "custom")]);
+  vi.mocked(paseo.config.get).mockRejectedValue(new Error("secret-config"));
+  const check = createAgentUpdateCheck({ fetchVersion, identify, customSource: async () => null });
+  check("check", paseo);
+  const result = await finish(check, paseo);
+  expect(result.entries[0]).toMatchObject({ status: "error", issue: "config_failed", latest: null });
+  expect(JSON.stringify(result)).not.toContain("secret-config");
+});
+
+it("does not infer a release from unsupported or cyclic provider ancestry", async () => {
+  const paseo = api([entry("custom", true, "custom")]);
+  vi.mocked(paseo.config.get).mockResolvedValue({ config: { providers: { custom: { extends: "next" }, next: { extends: "custom" } } } } as never);
+  const fetchLatest = vi.fn(fetchVersion);
+  const check = createAgentUpdateCheck({ fetchVersion: fetchLatest as unknown as typeof fetch, identify, customSource: async () => null });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ status: "unknown", latest: null, updateAvailable: false });
+  expect(fetchLatest).not.toHaveBeenCalled();
+});
+
+it.each([["copy-claude", "claude", "@anthropic-ai%2fclaude-code"], ["copy-omp", "omp", "@oh-my-pi%2fpi-coding-agent"]])("uses the configured parent for %s", async (id, parent, packageName) => {
+  const paseo = api([entry(id, true, "custom")]);
+  vi.mocked(paseo.config.get).mockResolvedValue({ config: { providers: { [id]: { extends: parent } } } } as never);
+  const releaseFetch = vi.fn(fetchVersion);
+  const check = createAgentUpdateCheck({ fetchVersion: releaseFetch as unknown as typeof fetch, identify, customSource: async () => null });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ status: "reference", updateAvailable: false });
+  expect(String(releaseFetch.mock.calls[0]?.[0])).toContain(packageName);
+});
+
+it("clears a prior verified update when only a reference remains", async () => {
+  const paseo = api([entry("custom", true, "custom")]);
+  vi.mocked(paseo.config.get).mockResolvedValue({ config: { providers: { custom: { extends: "codex" } } } } as never);
+  const source = vi.fn(async (): Promise<string | null> => null)
+    .mockResolvedValueOnce("@openai/codex").mockResolvedValueOnce(null);
+  const check = createAgentUpdateCheck({ fetchVersion, identify, customSource: source });
+  check("check", paseo); const previous = await finish(check, paseo);
+  expect(hasAgentUpdate(previous)).toBe(true);
+  check("check", paseo); const next = await finish(check, paseo);
+  expect(next.entries[0]).toMatchObject({ status: "reference", updateAvailable: false });
+  expect(hasAgentUpdate(retainAgentUpdates(previous, next))).toBe(false);
+});
+
+it("reads a wildcard OpenCode server through its verified loopback registration", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "better-paseo-opencode-wildcard-")); directories.push(dir);
+  const file = join(dir, "service.json");
+  const requests: Array<{ host: string | undefined; auth: string | undefined }> = [];
+  const server = createServer((request, response) => {
+    requests.push({ host: request.headers.host, auth: request.headers.authorization });
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ version: "2.3.1", pid: process.pid }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No test port");
+  const selected = `http://0.0.0.0:${address.port}`;
+  try {
+    await writeFile(file, JSON.stringify({ url: selected, password: "fixture-secret", pid: process.pid, version: "2.3.1" }));
+    const paseo = api([entry("opencode")], async () => ({ diagnostic: `OpenCode server: ${selected}` }));
+    const check = createAgentUpdateCheck({ fetchVersion: vi.fn(async () => new Response(JSON.stringify({ latest: "2.3.2" }))) as unknown as typeof fetch, identify, serverVersion: (url) => openCodeServerVersion(url, file) });
+    check("check", paseo);
+    expect((await finish(check, paseo)).entries[0]).toMatchObject({ current: "2.3.1", latest: "2.3.2", status: "available", updateAvailable: true });
+    expect(requests).toEqual([{ host: `127.0.0.1:${address.port}`, auth: `Basic ${Buffer.from("opencode:fixture-secret").toString("base64")}` }]);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+it("only uses a wildcard server credential for a matching local endpoint", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "better-paseo-opencode-wildcard-owner-")); directories.push(dir);
+  const file = join(dir, "service.json");
+  const probe = vi.fn(async (_url: string | URL | Request) => new Response(JSON.stringify({ version: "2.3.1", pid: 123 }), { headers: { "content-type": "application/json" } }));
+  const service = { url: "http://127.0.0.1:4096", password: "fixture-secret", pid: 123, version: "2.3.1" };
+  await writeFile(file, JSON.stringify(service));
+  expect(await openCodeServerVersion("http://0.0.0.0:4096", file, probe as unknown as typeof fetch)).toBe("2.3.1");
+  expect(String(probe.mock.calls[0]?.[0])).toBe("http://127.0.0.1:4096/api/info");
+  probe.mockClear();
+  for (const url of ["http://127.0.0.1:4097", "http://0.0.0.0:4097", "http://remote.example:4096"]) {
+    await writeFile(file, JSON.stringify({ ...service, url }));
+    expect(await openCodeServerVersion("http://0.0.0.0:4096", file, probe as unknown as typeof fetch)).toBeNull();
+  }
+  expect(probe).not.toHaveBeenCalled();
+});
+
+it("reads the selected authenticated OpenCode service version", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "better-paseo-opencode-")); directories.push(dir);
+  const file = join(dir, "service.json");
+  await writeFile(file, JSON.stringify({ url: "http://127.0.0.1:49374", password: "test-secret", pid: 123, version: "2.2.6" }));
+  const probe = vi.fn(async () => new Response(JSON.stringify({ version: "2.2.6", pid: 123 }), { headers: { "content-type": "application/json" } }));
+  expect(await openCodeServerVersion("http://127.0.0.1:49374", file, probe as unknown as typeof fetch)).toBe("2.2.6");
+  expect(await openCodeServerVersion("http://127.0.0.1:49375", file, probe as unknown as typeof fetch)).toBeNull();
+  expect(probe).toHaveBeenCalledOnce();
+  const changed = vi.fn(async () => new Response(JSON.stringify({ version: "2.2.6", pid: 124 }), { headers: { "content-type": "application/json" } }));
+  expect(await openCodeServerVersion("http://127.0.0.1:49374", file, changed as unknown as typeof fetch)).toBeNull();
+});
+
+it("does not send local service credentials to remote or redirected endpoints", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "better-paseo-opencode-boundaries-")); directories.push(dir);
+  const file = join(dir, "service.json");
+  await writeFile(file, JSON.stringify({ url: "http://127.0.0.1:49374", password: "test-secret", pid: 123, version: "2.2.6" }));
+  const probe = vi.fn(async (_url: string | URL | Request, options?: RequestInit) => {
+    expect(options?.redirect).toBe("error");
+    return new Response("not json", { headers: { "content-type": "text/plain" } });
+  });
+  expect(await openCodeServerVersion("http://remote.example:49374", file, probe as typeof fetch)).toBeNull();
+  expect(probe).not.toHaveBeenCalled();
+  expect(await openCodeServerVersion("http://127.0.0.1:49374", file, probe as typeof fetch)).toBeNull();
+  expect(probe).toHaveBeenCalledOnce();
+});
+
+it("keeps the remote OpenCode service unknown when the host only supplies its address", async () => {
+  const paseo = api([entry("opencode")], async () => ({ diagnostic: "OpenCode server: http://remote.example:1234" }));
+  const releaseFetch = vi.fn(fetchVersion);
+  const check = createAgentUpdateCheck({ fetchVersion: releaseFetch as unknown as typeof fetch, identify });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ current: null, latest: null, status: "unknown", updateAvailable: false });
+  expect(releaseFetch).not.toHaveBeenCalled();
+});
+
+it("checks the selected OpenCode server independently of a local command override", async () => {
+  const paseo = api([entry("opencode")], async () => ({ diagnostic: "OpenCode server: http://127.0.0.1:49374" }));
+  vi.mocked(paseo.config.get).mockResolvedValue({ config: { providers: { opencode: { command: ["/custom/opencode"] } } } } as never);
+  const check = createAgentUpdateCheck({ fetchVersion: vi.fn(async () => new Response(JSON.stringify({ latest: "2.3.0" }))) as unknown as typeof fetch, identify, serverVersion: async () => "2.2.6" });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ current: "2.2.6", latest: "2.3.0", status: "available", updateAvailable: true });
+});
+
+it("compares the server version when the diagnostic only supplies its address", async () => {
+  const paseo = api([entry("opencode")], async () => ({ diagnostic: "OpenCode server: http://127.0.0.1:49374" }));
+  const serverVersion = vi.fn(async () => "2.2.6");
+  const check = createAgentUpdateCheck({ fetchVersion: vi.fn(async () => new Response(JSON.stringify({ latest: "2.3.0" }))) as unknown as typeof fetch, identify, serverVersion });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ current: "2.2.6", latest: "2.3.0", status: "available", issue: "server_installation_unknown" });
+  expect(serverVersion).toHaveBeenCalledWith("http://127.0.0.1:49374");
+});
 
 describe("host-scoped agent checks", () => {
   it("checks only enabled snapshot providers, coalesces calls and reports actual diagnostic binary", async () => {
@@ -160,6 +370,7 @@ it.each([
   ["grok 1.0.77 (abcdef123456)", "1.0.77"],
   ["grok 1.0.77", "1.0.77"],
   ["grok 1.0.77 (abcdef123456) [stable]", "1.0.77"],
+  ["opencode v2.2.6", "2.2.6"],
 ])("recognizes the verified provider version format %s", (raw, version) => {
   expect(parseAgentDiagnostic(diagnostic("/selected/provider", raw))).toEqual({ executable: "/selected/provider", current: version });
 });
@@ -215,7 +426,23 @@ it("compares custom providers only after release ownership is verified", async (
   const check = createAgentUpdateCheck({ fetchVersion, identify, customSource });
   check("check", paseo);
   expect((await finish(check, paseo)).entries[0]).toMatchObject({ provider: "grok", current: "1.0.77", latest: "1.2.0", releasePackage: "@xai-official/grok", status: "available" });
-  expect(customSource).toHaveBeenCalledWith("grok", "/selected/grok", "1.0.77");
+  expect(customSource).toHaveBeenCalledWith("grok", "/selected/grok", "1.0.77", expect.any(String), undefined, null);
+});
+
+it("uses a daemon-verified wrapper target to identify a custom release source", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "better-paseo-wrapper-owner-")); directories.push(dir);
+  const root = join(await realpath(dir), "lib/node_modules/agy-acp-bridge");
+  await mkdir(root, { recursive: true });
+  await writeFile(join(root, "package.json"), JSON.stringify({ name: "agy-acp-bridge", version: "0.3.4" }));
+  const target = join(root, "index.js"); await writeFile(target, "");
+  const wrapper = join(dir, "wrapper"); await writeFile(wrapper, '#!/bin/sh\nexec agy-acp-bridge "$@"\n');
+  const paseo = api([entry("antigravity", true, "custom")], async () => ({ diagnostic: `Antigravity\n  Resolved path: ${wrapper}\n  Wrapper target: ${target}\n  Version: 0.3.4` }));
+  const check = createAgentUpdateCheck({ fetchVersion, identify });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ current: "0.3.4", releasePackage: "agy-acp-bridge", latest: "1.2.0", status: "available" });
+  await writeFile(join(root, "package.json"), JSON.stringify({ name: "agy-acp-bridge", version: "0.3.5" }));
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ releasePackage: null, latest: null, status: "unknown" });
 });
 
 it("compares actual OMP and Grok diagnostic versions against their official stable dist-tags", async () => {
@@ -235,6 +462,33 @@ it("compares actual OMP and Grok diagnostic versions against their official stab
     "https://registry.npmjs.org/-/package/@oh-my-pi%2fpi-coding-agent/dist-tags",
     "https://registry.npmjs.org/-/package/@xai-official%2fgrok/dist-tags",
   ]);
+});
+
+it("compares the selected OpenCode server version against the v2 release source", async () => {
+  const paseo = api([entry("opencode")], async () => ({ diagnostic: "OpenCode server: http://127.0.0.1:1234\n  Version: 2.2.6" }));
+  const releaseFetch = vi.fn(async (_url: string | URL | Request) => new Response(JSON.stringify({ latest: "2.3.0" })));
+  const check = createAgentUpdateCheck({ fetchVersion: releaseFetch as unknown as typeof fetch, identify });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ current: "2.2.6", latest: "2.3.0", releasePackage: "@opencode/cli", updateAvailable: true, executable: null, issue: "server_installation_unknown" });
+  expect(releaseFetch.mock.calls[0]?.[0]).toContain("@opencode%2fcli");
+});
+
+it("does not use a v1 release source when the OpenCode version is unknown", async () => {
+  const paseo = api([entry("opencode")], async () => ({ diagnostic: "OpenCode server: http://127.0.0.1:1234" }));
+  const releaseFetch = vi.fn(fetchVersion);
+  const check = createAgentUpdateCheck({ fetchVersion: releaseFetch as unknown as typeof fetch, identify });
+  check("check", paseo);
+  expect((await finish(check, paseo)).entries[0]).toMatchObject({ current: null, latest: null, issue: "version_unknown" });
+  expect(releaseFetch).not.toHaveBeenCalled();
+});
+
+it.each([["1.19.5", "opencode-ai"], ["opencode v2.2.6", "@opencode%2fcli"]])("selects the OpenCode release source for %s", async (version, packageName) => {
+  const paseo = api([entry("opencode")], async () => ({ diagnostic: diagnostic("/opt/opencode", version) }));
+  const releaseFetch = vi.fn(async (_url: string | URL | Request) => new Response(JSON.stringify({ latest: "2.3.0" })));
+  const check = createAgentUpdateCheck({ fetchVersion: releaseFetch as unknown as typeof fetch, identify });
+  check("check", paseo);
+  await finish(check, paseo);
+  expect(releaseFetch.mock.calls[0]?.[0]).toContain(packageName);
 });
 
 it("does not fall through to another registry or release source when stable tags are invalid", async () => {
