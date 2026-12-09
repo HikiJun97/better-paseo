@@ -228,7 +228,7 @@ function screen(compact: boolean, params: Record<string, string> = {}, boardThem
     host: { id: "host-1", label: "Local" },
     layout: { compact, platform: compact ? "ios" : "web" },
     navigation: { openAgent, openWorkspace: vi.fn() },
-    params,
+    openScreen: vi.fn(), params,
   });
 }
 
@@ -4901,7 +4901,7 @@ describe("Tasks board, desktop", () => {
   it("hides the jump without navigation", () => {
     act(() => {
       renderer = TestRenderer.create(
-        React.createElement(TasksBoardScreen, { theme, host: { id: "host-1", label: "Local" }, layout: { compact: false, platform: "web" }, params: {} }),
+        React.createElement(TasksBoardScreen, { theme, host: { id: "host-1", label: "Local" }, layout: { compact: false, platform: "web" }, openScreen: vi.fn(), params: {} }),
       );
     });
     layOut(1600);
@@ -8655,7 +8655,7 @@ describe("Tasks sidebar entry", () => {
 
   it("reports when the board's client cannot navigate", () => {
     const token = requestBoardOpen("host-1", "question-agent");
-    act(() => { renderer = TestRenderer.create(React.createElement(TasksBoardScreen, { theme, host: { id: "host-1", label: "Local" }, layout: { compact: true, platform: "ios" }, params: { openRequest: token } })); });
+    act(() => { renderer = TestRenderer.create(React.createElement(TasksBoardScreen, { theme, host: { id: "host-1", label: "Local" }, layout: { compact: true, platform: "ios" }, openScreen: vi.fn(), params: { openRequest: token } })); });
     expect(host.toast).toHaveBeenCalledWith("Cannot open task: navigation is unavailable in this client");
     expect(openAgent).not.toHaveBeenCalled();
     expect(consumeBoardOpen("host-1", token)).toBeUndefined();

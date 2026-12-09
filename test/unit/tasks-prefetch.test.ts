@@ -141,7 +141,7 @@ async function hover() {
 
 async function openBoard() {
   await act(async () => {
-    boardRenderer = TestRenderer.create(React.createElement(TasksBoardScreen, { ...hostProps, params: {} }));
+    boardRenderer = TestRenderer.create(React.createElement(TasksBoardScreen, { ...hostProps, openScreen: vi.fn(), params: {} }));
   });
   await settle();
 }
@@ -240,7 +240,7 @@ describe("Tasks board prefetch", () => {
     await hover();
     const warmed = fake.calls.length;
     await act(async () => {
-      boardRenderer = TestRenderer.create(React.createElement(TasksBoardScreen, { ...hostProps, params: {} }));
+      boardRenderer = TestRenderer.create(React.createElement(TasksBoardScreen, { ...hostProps, openScreen: vi.fn(), params: {} }));
     });
     // Before any answer could arrive: the board is ready on the warm data.
     expect(boardText()).toContain("2 tasks");
