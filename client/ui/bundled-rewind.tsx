@@ -95,10 +95,37 @@ async function loadHostModules(): Promise<HostRewindModules | null> {
   if (typeof metroRequire !== "function" || typeof document === "undefined") return null;
   const script = document.querySelector<HTMLScriptElement>('script[src*="/_expo/static/js/web/index-"]');
   if (!script) return null;
-  const response = await fetch(script.src);
+  const ids = cachedModuleIds(script.src) ?? await scanBundle(script.src);
+  return ids ? readHostModules(metroRequire as (id: number) => unknown, ids) : null;
+}
+
+const IDS_CACHE_KEY = "better-paseo:rewind-module-ids";
+
+/**
+ * The bundle's file name carries its content hash, so ids found for one URL
+ * hold until Paseo updates; the multi-MB download and scan run once per build.
+ */
+function cachedModuleIds(src: string): HostModuleIds | null {
+  try {
+    const cached = JSON.parse(globalThis.localStorage?.getItem(IDS_CACHE_KEY) ?? "null") as { src?: string; ids?: HostModuleIds } | null;
+    return cached?.src === src && cached.ids ? cached.ids : null;
+  } catch {
+    return null;
+  }
+}
+
+async function scanBundle(src: string): Promise<HostModuleIds | null> {
+  const response = await fetch(src, { cache: "force-cache" });
   if (!response.ok) return null;
   const ids = findModuleIds(await response.text());
-  return ids ? readHostModules(metroRequire as (id: number) => unknown, ids) : null;
+  if (ids) {
+    try {
+      globalThis.localStorage?.setItem(IDS_CACHE_KEY, JSON.stringify({ src, ids }));
+    } catch {
+      // Storage full or blocked: scan again next load.
+    }
+  }
+  return ids;
 }
 
 // Loaded once, on the first prompt bubble that asks for it.

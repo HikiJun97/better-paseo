@@ -28,8 +28,9 @@ import {
   type Command,
   type EditorState,
   type Node as PMNode,
+  type Transaction,
 } from "../vendor/prosemirror";
-import { composerSchema } from "./markdown";
+import { composerSchema, parseComposerText, posForOffset, serializeComposer } from "./markdown";
 
 const { nodes, marks } = composerSchema;
 
@@ -191,4 +192,18 @@ export function isEmptyDoc(doc: PMNode): boolean {
 /** The editor plugins, in priority order. */
 export function composerPlugins(): Plugin[] {
   return [rules, keys, keymap(baseKeymap), history(), placeholder];
+}
+
+/**
+ * Puts `text` over the prompt's [start, end) text offsets, as a plain
+ * textarea would, and leaves the cursor after it. The prompt is parsed whole:
+ * splicing the snippet's blocks into the node at the cursor would nest them
+ * inside a list item or melt a fence into the paragraph before it.
+ */
+export function insertComposerText(state: EditorState, current: string, start: number, end: number, text: string): Transaction {
+  const inserted = text.replace(/\r\n?/g, "\n");
+  const doc = parseComposerText(current.slice(0, start) + inserted + current.slice(end));
+  const caret = posForOffset(serializeComposer(doc).segments, start + inserted.length);
+  const tr = state.tr.replaceWith(0, state.doc.content.size, doc.content);
+  return tr.setSelection(TextSelection.create(tr.doc, caret));
 }

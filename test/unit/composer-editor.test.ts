@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EditorState, TextSelection, type Transaction } from "../../client/vendor/prosemirror";
-import { clearCodeBlock, exitLeadingCode, listBackspace } from "../../client/composer/editor";
+import { clearCodeBlock, exitLeadingCode, insertComposerText, listBackspace } from "../../client/composer/editor";
 import { parseComposerText, serializeComposer } from "../../client/composer/markdown";
 
 /** A state for `text` with the cursor at text offset `cursor`. */
@@ -85,5 +85,29 @@ describe("ArrowUp on the first line of a leading code block", () => {
 
   it("leaves a code block with a line above it to the default", () => {
     expect(backspace("above\n```\ncode\n```", 11, exitLeadingCode)).toBeNull();
+  });
+});
+
+describe("Add to chat into the rich composer", () => {
+  /** Inserts like Add to chat; returns the prompt text and the cursor's text offset. */
+  function insert(current: string, start: number, text: string): { text: string; cursor: number } {
+    const tr = insertComposerText(stateAt(current, start), current, start, start, text);
+    const serialized = serializeComposer(tr.doc);
+    const pos = tr.selection.from;
+    const segment = serialized.segments.find((candidate) => pos >= candidate.pos && pos <= candidate.pos + candidate.length)!;
+    return { text: serialized.text, cursor: segment.offset + (pos - segment.pos) };
+  }
+
+  it("puts a quoted list after a list item, not inside it", () => {
+    expect(insert("- item", 6, "\n\n- a\n- b\n").text).toBe("- item\n\n- a\n- b\n");
+  });
+
+  it("keeps a code fence a code block when it lands after text on the same line", () => {
+    const result = insert("abc", 3, "\n\n```\nx\ny\n```\n");
+    expect(result.text).toBe("abc\n\n```\nx\ny\n```\n");
+  });
+
+  it("drops Windows line endings from the inserted text", () => {
+    expect(insert("", 0, "a\r\nb").text).toBe("a\nb");
   });
 });

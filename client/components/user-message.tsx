@@ -190,7 +190,7 @@ export function UserMessage({
           onToggle={toggleExpanded}
         >
           {/* Drawn as Markdown, as the composer writes it; Copy keeps the raw text. */}
-          <MarkdownView text={text} tokens={tokens} variant="document" compact={compact} wrapAnywhere />
+          <MarkdownView text={promptLineBreaks(text)} tokens={tokens} variant="document" compact={compact} wrapAnywhere />
         </FoldedText>
         {images?.length ? (
           <View style={styles.imageRow}>
@@ -230,6 +230,29 @@ export function UserMessage({
       </View>
     </Column>
   );
+}
+
+/**
+ * A prompt keeps the line breaks it was typed with: Markdown joins a single
+ * newline into a space, so each line that continues onto a next non-blank one
+ * ends in a hard break. Fenced code is left alone; it keeps its lines anyway.
+ */
+export function promptLineBreaks(text: string): string {
+  const lines = text.split("\n");
+  let fence: string | null = null;
+  return lines.map((line, index) => {
+    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      return line;
+    }
+    if (marker) {
+      fence = marker;
+      return line;
+    }
+    const next = lines[index + 1];
+    return line.trim() && next !== undefined && next.trim() && !/^\s{0,3}(`{3,}|~{3,})/.test(next) ? `${line}  ` : line;
+  }).join("\n");
 }
 
 /** Desktop bubble width (S7 §3.5): wide enough for a paragraph, never the whole column. */

@@ -26,7 +26,7 @@
  * unfocused. See docs/limitations.md.
  */
 import { EditorState, EditorView, Slice, TextSelection, type Transaction } from "../vendor/prosemirror";
-import { composerPlugins } from "./editor";
+import { composerPlugins, insertComposerText } from "./editor";
 import {
   literalDoc,
   serializeFragment,
@@ -131,6 +131,8 @@ export function attachRichComposer(textarea: HTMLTextAreaElement): () => void {
   let segments: TextSegment[] = [];
   let lastText = "";
   let hostWritePending = false;
+  /** The plain text of the editor's last copy or cut, to recognise its own paste. */
+  let lastCopied: string | null = null;
   let placeholder = "";
   let label = "";
 
@@ -223,10 +225,12 @@ export function attachRichComposer(textarea: HTMLTextAreaElement): () => void {
         event.preventDefault();
         return true;
       }
-      // Copied from this editor (or another ProseMirror one): its structure
-      // parses with the composer's schema, so lists and code stay formatted.
-      if (data.getData("text/html").includes("data-pm-slice")) return false;
-      const text = data.getData("text/plain");
+      const text = data.getData("text/plain").replace(/\r\n?/g, "\n");
+      // Copied from this editor: its structure parses with the composer's
+      // schema, so lists and code stay formatted. Other ProseMirror editors
+      // mark their HTML the same way, but may hold nodes (a hard break) this
+      // schema drops, so only the editor's own copy takes that path.
+      if (data.getData("text/html").includes("data-pm-slice") && text === lastCopied) return false;
       if (!text) return false;
       event.preventDefault();
       const { state } = editorView;
@@ -234,11 +238,11 @@ export function attachRichComposer(textarea: HTMLTextAreaElement): () => void {
         editorView.dispatch(state.tr.insertText(text).scrollIntoView());
         return true;
       }
-      const lines = literalDoc(text.replace(/\r\n?/g, "\n")).content;
+      const lines = literalDoc(text).content;
       editorView.dispatch(state.tr.replaceSelection(new Slice(lines, 1, 1)).scrollIntoView());
       return true;
     },
-    clipboardTextSerializer: (slice) => serializeFragment(slice.content),
+    clipboardTextSerializer: (slice) => (lastCopied = serializeFragment(slice.content)),
     handleDOMEvents: {
       focus: () => {
         textarea.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
@@ -299,11 +303,7 @@ export function attachRichComposer(textarea: HTMLTextAreaElement): () => void {
   // for a composer with an editor it asks here instead.
   const insertRequested = (event: Event) => {
     const { text, start, end } = (event as CustomEvent<RichComposerInsert>).detail;
-    const from = posForOffset(segments, start);
-    const to = posForOffset(segments, end);
-    const content = parseComposerText(text).content;
-    const tr = view.state.tr.replaceRange(from, to, new Slice(content, 1, 1));
-    view.dispatch(tr.scrollIntoView());
+    view.dispatch(insertComposerText(view.state, lastText, start, end, text).scrollIntoView());
     view.focus();
     event.preventDefault();
   };
@@ -324,14 +324,21 @@ export function attachRichComposer(textarea: HTMLTextAreaElement): () => void {
   host.style.setProperty("flex", "0 0 auto", "important");
 
   /** Placeholder, colours and type, taken from the textarea it replaces. */
+  const LOOK = ["font-size", "line-height", "font-weight", "letter-spacing", "color"];
+  let look = "";
   const syncLook = () => {
     const computed = getComputedStyle(textarea);
     const placeholderColor = getComputedStyle(textarea, "::placeholder").color;
-    placeholder = textarea.placeholder ?? "";
-    label = textarea.getAttribute("aria-label") ?? placeholder;
-    for (const name of ["font-size", "line-height", "font-weight", "letter-spacing", "color"]) {
-      host.style.setProperty(name, computed.getPropertyValue(name));
-    }
+    const nextPlaceholder = textarea.placeholder ?? "";
+    const nextLabel = textarea.getAttribute("aria-label") ?? nextPlaceholder;
+    const values = LOOK.map((name) => computed.getPropertyValue(name));
+    // Paseo restyles the textarea as it measures each keystroke; only a real change redraws.
+    const next = JSON.stringify([nextPlaceholder, nextLabel, placeholderColor, values]);
+    if (next === look) return;
+    look = next;
+    placeholder = nextPlaceholder;
+    label = nextLabel;
+    LOOK.forEach((name, index) => host.style.setProperty(name, values[index]!));
     host.style.setProperty("--bp-rc-placeholder", placeholderColor || computed.color);
     host.style.setProperty("--bp-rc-muted", placeholderColor || computed.color);
     view.setProps({});
@@ -360,8 +367,12 @@ export function attachRichComposer(textarea: HTMLTextAreaElement): () => void {
   textarea.setAttribute("aria-hidden", "true");
   textarea.insertAdjacentElement("afterend", host);
 
+  // A theme or text size change restyles the textarea (its class or style) or
+  // the page root; the editor copies the new look. syncLook writes only the
+  // editor's own element, so it never triggers itself.
   const attributes = new MutationObserver(() => syncLook());
-  attributes.observe(textarea, { attributes: true, attributeFilter: ["readonly", "disabled", "placeholder", "aria-label"] });
+  attributes.observe(textarea, { attributes: true, attributeFilter: ["readonly", "disabled", "placeholder", "aria-label", "class", "style"] });
+  attributes.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
 
   if (document.activeElement === textarea) view.focus();
 

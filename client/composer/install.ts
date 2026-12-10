@@ -27,7 +27,12 @@ export function installRichComposer(): () => void {
   const scan = () => {
     frame = 0;
     const attachRichComposer = chunkNow()?.attachRichComposer;
-    if (!attachRichComposer) return;
+    if (!attachRichComposer) {
+      // The Tasks board shares the one pending request and drops it when it
+      // turns off; ask again (a no-op while a request is pending).
+      requestChunkLater();
+      return;
+    }
     for (const [textarea, detach] of bridges) {
       if (textarea.isConnected) continue;
       detach();
