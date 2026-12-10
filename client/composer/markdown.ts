@@ -14,7 +14,7 @@
  * promise for every input: when its reading would not serialise back to the
  * exact text it was given, it returns the text as literal paragraphs instead.
  */
-import { Schema, type Fragment, type Node as PMNode } from "../vendor/prosemirror";
+import { Schema, type Fragment, type Node as PMNode, type Slice } from "../vendor/prosemirror";
 
 export const composerSchema = new Schema({
   nodes: {
@@ -184,6 +184,16 @@ export function serializeFragment(content: Fragment): string {
     }
   }
   return content.textBetween(0, content.size, "\n", "\n");
+}
+
+/**
+ * The clipboard text for a copied slice. Text selected inside one code block
+ * is copied as the code alone; the fences belong to the block, not the text.
+ */
+export function serializeSlice(slice: Slice): string {
+  const only = slice.content.childCount === 1 ? slice.content.firstChild : null;
+  if (only?.type === NODES.code_block && (slice.openStart > 0 || slice.openEnd > 0)) return only.textContent;
+  return serializeFragment(slice.content);
 }
 
 /** A fence longer than any backtick run inside the code. */

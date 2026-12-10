@@ -6,6 +6,7 @@ import {
   posForOffset,
   serializeComposer,
   serializeFragment,
+  serializeSlice,
 } from "../../client/composer/markdown";
 
 const { nodes, marks } = composerSchema;
@@ -150,5 +151,19 @@ describe("serializeFragment (copy)", () => {
 
   it("copies part of one line with its inline code delimiters", () => {
     expect(serializeFragment(p(text("run "), text("npm test", "code")).content)).toBe("run `npm test`");
+  });
+});
+
+describe("serializeSlice (copy)", () => {
+  const code = doc(nodes.code_block.create({ info: "sh" }, composerSchema.text("echo hi\nls")));
+
+  it("copies text selected inside a code block without its fences", () => {
+    expect(serializeSlice(code.slice(1, 8))).toBe("echo hi");
+    expect(serializeSlice(code.slice(1, 11))).toBe("echo hi\nls");
+  });
+
+  it("keeps the fences when the selection crosses out of the code block", () => {
+    const mixed = doc(p(text("run")), nodes.code_block.create({ info: "sh" }, composerSchema.text("ls")));
+    expect(serializeSlice(mixed.slice(1, mixed.content.size - 1))).toBe("run\n```sh\nls\n```");
   });
 });

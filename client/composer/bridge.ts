@@ -29,7 +29,7 @@ import { EditorState, EditorView, Slice, TextSelection, type Transaction } from 
 import { composerPlugins, insertComposerText } from "./editor";
 import {
   literalDoc,
-  serializeFragment,
+  serializeSlice,
   offsetForPos,
   parseComposerText,
   posForOffset,
@@ -242,7 +242,7 @@ export function attachRichComposer(textarea: HTMLTextAreaElement): () => void {
       editorView.dispatch(state.tr.replaceSelection(new Slice(lines, 1, 1)).scrollIntoView());
       return true;
     },
-    clipboardTextSerializer: (slice) => (lastCopied = serializeFragment(slice.content)),
+    clipboardTextSerializer: (slice) => (lastCopied = serializeSlice(slice)),
     handleDOMEvents: {
       focus: () => {
         textarea.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
