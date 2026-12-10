@@ -25,11 +25,13 @@
  * `composer.focus()` promise among them); those still see the editor as
  * unfocused. See docs/limitations.md.
  */
-import { EditorState, EditorView, Slice, TextSelection, type Transaction } from "../vendor/prosemirror";
+import { DOMSerializer, EditorState, EditorView, Slice, TextSelection, type Transaction } from "../vendor/prosemirror";
 import { composerPlugins, insertComposerText } from "./editor";
 import {
+  codeLinesAsParagraphs,
+  composerSchema,
   literalDoc,
-  serializeFragment,
+  serializeSlice,
   offsetForPos,
   parseComposerText,
   posForOffset,
@@ -38,6 +40,8 @@ import {
 } from "./markdown";
 
 const STYLE_ID = "bp-rich-composer-style";
+/** The attribute that carries a copy's mark (see `copyMark`). */
+const COPY_MARK = "data-bp-copy";
 
 /**
  * Event a composer textarea with an editor answers by inserting `text` (Markdown)
@@ -133,6 +137,17 @@ export function attachRichComposer(textarea: HTMLTextAreaElement): () => void {
   let hostWritePending = false;
   /** The plain text of the editor's last copy or cut, to recognise its own paste. */
   let lastCopied: string | null = null;
+  /** A fresh mark on the HTML of each copy or cut, so only that copy reads as the editor's own. */
+  let copyMark: string | null = null;
+  const clipboardSerializer = DOMSerializer.fromSchema(composerSchema);
+  const serializeClipboard = clipboardSerializer.serializeFragment.bind(clipboardSerializer);
+  clipboardSerializer.serializeFragment = (fragment, options, target) => {
+    const dom = serializeClipboard(fragment, options, target);
+    copyMark = Math.random().toString(36).slice(2);
+    const first = dom.firstChild;
+    if (first?.nodeType === 1) (first as Element).setAttribute(COPY_MARK, copyMark);
+    return dom;
+  };
   let placeholder = "";
   let label = "";
 
@@ -215,7 +230,7 @@ export function attachRichComposer(textarea: HTMLTextAreaElement): () => void {
       event.preventDefault();
       return true;
     },
-    handlePaste(editorView, event) {
+    handlePaste(editorView, event, slice) {
       const data = event.clipboardData;
       if (!data) return false;
       const images = Array.from(data.files).some((file) => file.type.startsWith("image/"));
@@ -229,12 +244,23 @@ export function attachRichComposer(textarea: HTMLTextAreaElement): () => void {
       // Copied from this editor: its structure parses with the composer's
       // schema, so lists and code stay formatted. Other ProseMirror editors
       // mark their HTML the same way, but may hold nodes (a hard break) this
-      // schema drops, so only the editor's own copy takes that path.
-      if (data.getData("text/html").includes("data-pm-slice") && text === lastCopied) return false;
+      // schema drops, so only the editor's own copy takes that path: its
+      // HTML carries this copy's mark, and its text is unchanged.
+      const { state } = editorView;
+      const inCode = state.selection.$from.parent.type.spec.code;
+      const own = copyMark !== null && text === lastCopied
+        && data.getData("text/html").includes(`${COPY_MARK}="${copyMark}"`);
+      if (own) {
+        if (inCode) return false;
+        const pasted = codeLinesAsParagraphs(slice);
+        if (pasted === slice) return false;
+        event.preventDefault();
+        editorView.dispatch(state.tr.replaceSelection(pasted).scrollIntoView());
+        return true;
+      }
       if (!text) return false;
       event.preventDefault();
-      const { state } = editorView;
-      if (state.selection.$from.parent.type.spec.code) {
+      if (inCode) {
         editorView.dispatch(state.tr.insertText(text).scrollIntoView());
         return true;
       }
@@ -242,7 +268,7 @@ export function attachRichComposer(textarea: HTMLTextAreaElement): () => void {
       editorView.dispatch(state.tr.replaceSelection(new Slice(lines, 1, 1)).scrollIntoView());
       return true;
     },
-    clipboardTextSerializer: (slice) => (lastCopied = serializeFragment(slice.content)),
+    clipboardTextSerializer: (slice) => (lastCopied = serializeSlice(slice)),
     handleDOMEvents: {
       focus: () => {
         textarea.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));

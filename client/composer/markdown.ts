@@ -14,7 +14,7 @@
  * promise for every input: when its reading would not serialise back to the
  * exact text it was given, it returns the text as literal paragraphs instead.
  */
-import { Schema, type Fragment, type Node as PMNode } from "../vendor/prosemirror";
+import { Fragment, Schema, Slice, type Node as PMNode } from "../vendor/prosemirror";
 
 export const composerSchema = new Schema({
   nodes: {
@@ -184,6 +184,38 @@ export function serializeFragment(content: Fragment): string {
     }
   }
   return content.textBetween(0, content.size, "\n", "\n");
+}
+
+/**
+ * The clipboard text for a copied slice. Text selected inside one code block
+ * is copied as the code alone; the fences belong to the block, not the text.
+ */
+export function serializeSlice(slice: Slice): string {
+  const only = slice.content.childCount === 1 ? slice.content.firstChild : null;
+  if (only?.type === NODES.code_block && (slice.openStart > 0 || slice.openEnd > 0)) return only.textContent;
+  return serializeFragment(slice.content);
+}
+
+/**
+ * A copied slice pasted outside code: a code block cut open at either end
+ * would merge into the paragraph at the cursor with its line breaks inside
+ * one line, so its lines become paragraphs, one per line.
+ */
+export function codeLinesAsParagraphs(slice: Slice): Slice {
+  const { content, openStart, openEnd } = slice;
+  const last = content.childCount - 1;
+  let changed = false;
+  const blocks: PMNode[] = [];
+  content.forEach((node, _offset, index) => {
+    const open = (index === 0 && openStart > 0) || (index === last && openEnd > 0);
+    if (!open || node.type !== NODES.code_block) {
+      blocks.push(node);
+      return;
+    }
+    changed = true;
+    literalDoc(node.textContent).forEach((line) => blocks.push(line));
+  });
+  return changed ? new Slice(Fragment.from(blocks), openStart, openEnd) : slice;
 }
 
 /** A fence longer than any backtick run inside the code. */
