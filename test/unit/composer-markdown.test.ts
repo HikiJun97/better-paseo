@@ -157,9 +157,14 @@ describe("serializeFragment (copy)", () => {
 describe("serializeSlice (copy)", () => {
   const code = doc(nodes.code_block.create({ info: "sh" }, composerSchema.text("echo hi\nls")));
 
+  // A selection's content() slices with its parents, as a copy does.
   it("copies text selected inside a code block without its fences", () => {
-    expect(serializeSlice(code.slice(1, 8))).toBe("echo hi");
-    expect(serializeSlice(code.slice(1, 11))).toBe("echo hi\nls");
+    expect(serializeSlice(code.slice(1, 8, true))).toBe("echo hi");
+    expect(serializeSlice(code.slice(1, 11, true))).toBe("echo hi\nls");
+  });
+
+  it("keeps the fences when the whole code block is copied", () => {
+    expect(serializeSlice(code.slice(0, code.content.size, true))).toBe("```sh\necho hi\nls\n```");
   });
 
   it("keeps the fences when the selection crosses out of the code block", () => {
