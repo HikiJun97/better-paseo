@@ -7,6 +7,7 @@ import {
   serializeComposer,
   serializeFragment,
   serializeSlice,
+  codeLinesAsParagraphs,
 } from "../../client/composer/markdown";
 
 const { nodes, marks } = composerSchema;
@@ -165,6 +166,25 @@ describe("serializeSlice (copy)", () => {
 
   it("keeps the fences when the whole code block is copied", () => {
     expect(serializeSlice(code.slice(0, code.content.size, true))).toBe("```sh\necho hi\nls\n```");
+  });
+
+  it("pastes copied code lines outside a code block as one paragraph per line", () => {
+    const pasted = codeLinesAsParagraphs(code.slice(1, 11, true));
+    expect(pasted.openStart).toBe(1);
+    expect(pasted.openEnd).toBe(1);
+    expect(pasted.content.toJSON()).toEqual(doc(p(text("echo hi")), p(text("ls"))).content.toJSON());
+    // Into "run |": every line is its own paragraph.
+    const target = doc(p(text("run ")));
+    const result = target.replace(5, 5, pasted);
+    expect(serializeComposer(result).text).toBe("run echo hi\nls");
+    expect(result.childCount).toBe(2);
+  });
+
+  it("leaves a whole copied code block and slices without code alone", () => {
+    const whole = code.slice(0, code.content.size, true);
+    expect(codeLinesAsParagraphs(whole)).toBe(whole);
+    const plain = doc(p(text("run"))).slice(1, 3, true);
+    expect(codeLinesAsParagraphs(plain)).toBe(plain);
   });
 
   it("keeps the fences when the selection crosses out of the code block", () => {
