@@ -75,7 +75,7 @@ async function mount(os: "android" | "ios" | "web" = "android") {
     };
     const rootRef = React.useRef(null);
     const handlers = React.useRef(null);
-    return <DesktopBoard screen={{ theme, host: { id: "lane-scroll-test", label: "Local" }, layout: { compact: false, platform: os }, params: {} }} board={board as BoardController} rootRef={rootRef} handlers={handlers} />;
+    return <DesktopBoard screen={{ theme, host: { id: "lane-scroll-test", label: "Local" }, layout: { compact: false, platform: os }, openScreen: vi.fn(), params: {} }} board={board as BoardController} rootRef={rootRef} handlers={handlers} />;
   }
   await act(async () => { renderer = TestRenderer.create(<Harness />); });
   act(() => {

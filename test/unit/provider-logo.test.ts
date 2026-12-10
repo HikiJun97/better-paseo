@@ -8,6 +8,8 @@ vi.mock("@getpaseo/plugin/client/ui", () => ({
   Icon: (props: Record<string, unknown>) => React.createElement("Icon", props),
   copyText: vi.fn(async () => {}),
   useToast: () => ({ show: vi.fn(), error: vi.fn() }),
+  Modal: Object.assign((props: Record<string, unknown>) => React.createElement("HostSheet", props),
+    { Content: (props: Record<string, unknown>) => React.createElement("HostSheetContent", props) }),
 }));
 
 import { normalizeProvider } from "../../client/components/provider-logo";
@@ -31,7 +33,7 @@ describe("Pi provider mark", () => {
     expect(normalizeProvider(input)).toBe(expected);
   });
 
-  it.each([false, true])("uses the daemon's Pi bitmap in the footer and both detail rows (compact=%s)", (compact) => {
+  it.each([false, true])("uses the daemon's Pi bitmap in the footer and the model detail row (compact=%s)", (compact) => {
     const id = "provider:pi";
     expect(MARK_IDS.has(id)).toBe(true);
     expect(MONO_MARKS.has(id)).toBe(true);
@@ -59,7 +61,7 @@ describe("Pi provider mark", () => {
       };
       check(1);
       act(() => { renderer.root.findByProps({ testID: "footer-toolbar" }).props.onLongPress(); });
-      check(3);
+      check(2);
     } finally {
       act(() => renderer.unmount());
     }

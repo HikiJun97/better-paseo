@@ -6,12 +6,17 @@ import { useCopy } from "../ui/use-copy";
 import { useInputCapabilities } from "../ui/use-input-capabilities";
 import { FadeIn } from "../ui/fade-in";
 import { formatStamp } from "../ui/time";
-import { contentTextProps, contentTextStyle } from "../ui/content-text";
+import { MarkdownView } from "./markdown/markdown-view";
 import { TYPE } from "../ui/tokens/typography";
 import { unselectable } from "./selection";
 import type { ExtendedThemeTokens } from "./theme-tokens";
 import { selectableSurface } from "./selection";
 import { selectionSurface } from "./selection-actions";
+import { selectionColorProps } from "./text-selection";
+import { FoldedText } from "../tasks/cards/folded-text";
+import { resolveLanguage } from "../i18n/settings-strings";
+import { useEnhancerPreferences } from "../preferences";
+import { useDisclosure } from "../state/disclosure-store";
 
 export interface TurnUsage {
   inputTokens?: number;
@@ -42,6 +47,8 @@ interface UserMessageProps {
   compact?: boolean;
   /** Controls drawn just before Copy, as the host draws its rewind menu there. */
   actions?: React.ReactNode;
+  /** Stable key in the disclosure store so a prompt keeps its fold choice across remounts. */
+  foldKey?: string;
 }
 
 /**
@@ -83,15 +90,29 @@ export function UserMessage({
   footer,
   compact = false,
   actions,
+  foldKey,
 }: UserMessageProps) {
   // The shared copy path: the icon turns into a check for 1.2 s, a failure
   // is a toast, and the timer is cleared on unmount.
   const { copied, copy } = useCopy();
   const handleCopy = useCallback(() => void copy(text, { label: "Copy prompt" }), [copy, text]);
   const capabilities = useInputCapabilities(compact);
+  const { language } = useEnhancerPreferences();
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const [storedExpanded, setStoredExpanded] = useDisclosure(foldKey ?? UNSTORED_FOLD_KEY, false);
+  const expanded = foldKey ? storedExpanded : localExpanded;
+  const toggleExpanded = useCallback(() => {
+    if (foldKey) setStoredExpanded(!storedExpanded);
+    else setLocalExpanded((open) => !open);
+  }, [foldKey, setStoredExpanded, storedExpanded]);
+  const size = tokens.typography.content.size;
+  const lineHeight = Math.round(size * 1.4);
+  const foldTokens = useMemo(
+    () => ({ foreground: tokens.userText, foregroundMuted: tokens.userTextMuted }),
+    [tokens.userText, tokens.userTextMuted],
+  );
 
   const styles = useMemo(() => {
-    const size = tokens.typography.content.size;
     return StyleSheet.create({
       column: {
         alignSelf: "flex-end",
@@ -106,12 +127,6 @@ export function UserMessage({
         // The square tail marks the turn's owner, matching the native stream.
         borderTopRightRadius: radiusV2.bubbleTail,
         backgroundColor: tokens.userSurface,
-      },
-      text: {
-        fontFamily: tokens.fontUi,
-        fontSize: size,
-        lineHeight: Math.round(size * 1.4),
-        color: tokens.userText,
       },
       imageRow: {
         marginTop: space.sm,
@@ -162,9 +177,21 @@ export function UserMessage({
       style={styles.column}
     >
       <View style={styles.bubble}>
-        <Text selectable {...contentTextProps()} style={[styles.text, contentTextStyle()]}>
-          {text}
-        </Text>
+        <FoldedText
+          id="prompt-body"
+          language={resolveLanguage(language)}
+          tokens={foldTokens}
+          line={lineHeight}
+          limit={PROMPT_FOLD_LINES}
+          expanded={expanded}
+          fadeColor={tokens.userSurface}
+          touch={capabilities.touch}
+          animate={false}
+          onToggle={toggleExpanded}
+        >
+          {/* Drawn as Markdown, as the composer writes it; Copy keeps the raw text. */}
+          <MarkdownView text={promptLineBreaks(text)} tokens={tokens} variant="document" compact={compact} wrapAnywhere />
+        </FoldedText>
         {images?.length ? (
           <View style={styles.imageRow}>
             {images.map((uri) => (
@@ -205,8 +232,34 @@ export function UserMessage({
   );
 }
 
+/**
+ * A prompt keeps the line breaks it was typed with: Markdown joins a single
+ * newline into a space, so each line that continues onto a next non-blank one
+ * ends in a hard break. Fenced code is left alone; it keeps its lines anyway.
+ */
+export function promptLineBreaks(text: string): string {
+  const lines = text.split("\n");
+  let fence: string | null = null;
+  return lines.map((line, index) => {
+    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      return line;
+    }
+    if (marker) {
+      fence = marker;
+      return line;
+    }
+    const next = lines[index + 1];
+    return line.trim() && next !== undefined && next.trim() && !/^\s{0,3}(`{3,}|~{3,})/.test(next) ? `${line}  ` : line;
+  }).join("\n");
+}
+
 /** Desktop bubble width (S7 §3.5): wide enough for a paragraph, never the whole column. */
 const BUBBLE_MAX_DESKTOP = 560;
+/** Long prompts fold past ten lines (~210pt at default content size), matching the Tasks prompt fold. */
+const PROMPT_FOLD_LINES = 10;
+const UNSTORED_FOLD_KEY = "__prompt_fold_local__";
 /** The line under the bubble, and its 24pt Copy. */
 const TRAILING_HEIGHT = 24;
 const COPY_ICON = 14;
@@ -297,7 +350,7 @@ export function TurnUsageRow({
               typeof value === "number" ? (
                 <View key={label} style={styles.figureRow}>
                   <Text style={styles.figureLabel}>{label}</Text>
-                  <Text selectable style={styles.figureValue}>
+                  <Text selectable {...selectionColorProps()} style={styles.figureValue}>
                     {formatTokens(value)}
                   </Text>
                 </View>

@@ -13,7 +13,7 @@ Better Paseo 只能画 Paseo 插件 SDK 允许插件画的东西。下面列出�
 | 做不到 | 现在的做法 | 等待 |
 | --- | --- | --- |
 | 点文件时在 Paseo 的文件面板中打开。插件拿不到跳转到文件的导航；0.13 允许插件添加文件查看器，但仍不能打开文件。 | 桌面上用默认应用打开，或在访达、资源管理器中显示；触控设备上复制路径（见[打开文件](../README-zh.md#打开文件)）。 | [getpaseo/paseo#7318](https://github.com/getpaseo/paseo/pull/7318)，未合并 |
-| 显示粘贴在提问里的图片。Paseo 交给插件的条目里没有这些图片。 | 「增强提问气泡」默认关闭，提问和图片由 Paseo 绘制；打开后，带有插件画不了的附件的提问仍交给 Paseo。 | [#6736](https://github.com/getpaseo/paseo/pull/6736)，草稿，未合并 |
+| 显示随提问发送的图片和附件。Paseo 0.14.0 至 0.19.1（2026-12-04 核对）交给插件的条目里没有它们，插件也无从得知提问带过附件。 | 「增强提问气泡」默认关闭，提问连同图片和附件由 Paseo 绘制。打开后，这类提问只显示文字；会发送图片或文件时请关闭。这只是规避，不是修复。 | Issue [#11559](https://github.com/getpaseo/paseo/issues/11559)；[#11609](https://github.com/getpaseo/paseo/pull/11609)，截至 2026-12-04 未合并 |
 | 在插件的提问气泡上提供 Paseo 的回退菜单，在插件的回复信息栏上提供 Fork 操作。插件只能整行替换，借不到宿主的菜单。 | 需要回退时关闭「增强提问气泡」，需要 Fork 时关闭「回复使用插件 Markdown」。 | [#6677](https://github.com/getpaseo/paseo/pull/6677)（回退）、[#7462](https://github.com/getpaseo/paseo/pull/7462)（Fork），未合并 |
 | 让 Paseo 的 Ctrl/Cmd+F 定位到插件画的行。 | 插件自己的查找栏，搜索已加载的消息（见[查找文字](../README-zh.md#查找文字)）。 | 尚无上游提案 |
 | 让插件行与原生工具行间距一致。Paseo 在每个插件行下方留 16pt 间距。 | 「紧凑行距」和「紧凑回复间距」在安全的地方把大部分间距收回。 | [#6602](https://github.com/getpaseo/paseo/pull/6602)，未合并 |
@@ -33,7 +33,7 @@ Better Paseo 只能画 Paseo 插件 SDK 允许插件画的东西。下面列出�
 | --- | --- | --- |
 | 标签颜色和项目图标 | 插件服务端向 daemon 读取标签定义和项目图标（`tasks.labels`、`tasks.project-icons`）。看板先问插件 API，所以在提供了这两个 API 的 Paseo 上会自动改用官方调用。两边都没有结果时，标签按名称取一个颜色，项目显示生成的首字母图标。 | [#7482](https://github.com/getpaseo/paseo/pull/7482)，未合并（[讨论 #7481](https://github.com/getpaseo/paseo/discussions/7481)） |
 | 停止 | 调用 `paseo agent stop`；找不到 CLI 时隐藏。 | 尚无上游提案 |
-| 取消归档 | 调用 `paseo agent reload`；找不到 CLI 时隐藏。 | 尚无上游提案 |
+| 取消归档 | 调用 `paseo agent reload`；找不到 CLI 时隐藏。如果归档 workspace 时删除了 worktree，会先用 Paseo 的 `restoreWorkspace` 重建（未提交的改动无法找回）。 | 尚无上游提案 |
 | 标为已读 | 通过服务端自己的 daemon 连接清除这个 agent 的提醒；连不上时隐藏。 | [#7647](https://github.com/getpaseo/paseo/pull/7647)（CLI 命令），未合并 |
 | 服务商子 agent 的卡片 | 服务端向 daemon 读取会话里的子 agent 并跟随更新；没有这条连接时看板上不显示。 | 尚无上游提案 |
 
@@ -49,6 +49,17 @@ Better Paseo 只能画 Paseo 插件 SDK 允许插件画的东西。下面列出�
 | --- | --- | --- |
 | 手机断开连接时保留插件界面。连接一断，Paseo 会移除所有插件，重连后再把它们的客户端包全部重发一遍，所以打开着的看板会显示「This plugin surface is unavailable.」，直到重新连上。 | 看板回来时保留原来的卡片、所在列和过滤条件；客户端包经过压缩，看板按需加载，插件清单从 1,977 KB 降到 722 KB（改动合入时在 Paseo 0.12 daemon 上测得）。 | [#7088](https://github.com/getpaseo/paseo/issues/7088)（issue）、[#6731](https://github.com/getpaseo/paseo/pull/6731)、[#6732](https://github.com/getpaseo/paseo/pull/6732)，未合并 |
 | 按设备分别保存设置。插件设置只能是整台主机共用的。 | 同一 daemon 的所有客户端共用一份设置，抽屉的双指字号也一样。 | 尚无上游提案 |
+
+## 输入框相关
+
+富文本输入框绕过了 SDK：SDK 只让插件以文本形式读写提示词（`useComposer`）。插件把输入框的 textarea 藏起来，让它和编辑器保持同步，并把 Paseo 处理的按键先交给它（`client/composer/bridge.ts`）。
+
+| 做不到 | 现在的做法 | 等待 |
+| --- | --- | --- |
+| 在 iOS 和 Android 上排版提示词。那里的输入框是原生文本框。 | 手机上保留 Paseo 的输入框，输入的 Markdown 照样发给 agent。 | 没有宿主 API |
+| 用 Shift+Tab 把列表项往外缩。Paseo 的切换模式快捷键会先拿走这个按键。 | 在空项上按 Shift+Enter 会往外移一级；在列表第一项的开头按 Backspace 会把它移出列表。 | 没有宿主 API |
+| 让插件的 `composer.focus()` 把编辑器当作已聚焦的输入框。Paseo 检查的是 textarea 本身有没有焦点，所以即使光标在编辑器里，这个 promise 也会在 1.5 秒后被拒绝。 | Paseo 自己的聚焦（Cmd+L、发送后、自动聚焦）会落到编辑器上。 | 没有宿主 API |
+| 像 Paseo 的输入框那样把粘贴的 HTML 链接转成 Markdown。 | 文本按纯文本逐行粘贴，和 claude.ai 一样；图片仍会变成附件。 | 没有宿主 API |
 
 开发过程中遇到的 SDK 限制、证据和对应的绕行方式见面向开发者的 [`docs/plugin-sdk-limitations.md`](plugin-sdk-limitations.md)（英文）。
 
@@ -67,4 +78,4 @@ Better Paseo 只能画 Paseo 插件 SDK 允许插件画的东西。下面列出�
 ## 兼容性
 
 Better Paseo 需要 Paseo 0.14.0 或更新版本。任务看板使用该版本的后台 workspace 查询 API，在隐藏的子任务仍运行时保持父任务为运行中。
-性能测量基于 Paseo 0.13.0，尚未在 0.14.0 上重新测量（详见 [性能测试报告](performance-zh.md)）。
+当前的性能测量基于 Paseo 0.18.2（详见 [性能测试报告](performance-zh.md)）。
